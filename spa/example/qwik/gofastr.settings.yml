@@ -1,0 +1,9 @@
+version: 1
+plugins:
+  - name: spa
+    go_package: github.com/DonaldMurillo/gofastr-plugins/spa/cmd/extension
+    hooks: ["pre:build"]
+    overrides: [dev]
+    config:
+      frontendDir: frontend
+      devURL: "http://127.0.0.1:5173"

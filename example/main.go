@@ -1,5 +1,5 @@
-// Command example is the single GoFastr app that imports and mounts every
-// plugin in this repo. It is the integration host, the visual/e2e test surface,
+// Command example is the GoFastr app that mounts the bundled plugins in
+// this repo. It is the integration host, the visual/e2e test surface,
 // and the completeness canary: a plugin that cannot mount cleanly here is a
 // platform gap, not a plugin bug.
 //
@@ -45,7 +45,7 @@ import (
 	"github.com/DonaldMurillo/gofastr/framework"
 )
 
-// newApp builds the example application with every plugin mounted. It is shared
+// newApp builds the example application with the bundled plugins mounted. It is shared
 // by main and the e2e tests so they exercise the exact same wiring.
 func newApp() (*framework.App, error) {
 	app := framework.NewApp(
@@ -303,6 +303,7 @@ func newApp() (*framework.App, error) {
 	// plugin routes on the same router.
 	registerShell(app.Router())
 	registerRecipePages(app.Router())
+	app.Router().Get("/spa", recipePageHandler(spaPage))
 	registerDemoExportRoute(app.Router())
 	registerDemoLogControlRoute(app.Router())
 

@@ -69,7 +69,11 @@ func TestSourceCoversRegistryAndStaysSlim(t *testing.T) {
 		if _, err := fs.Stat(src, path.Join(dir, "plugin.go")); err != nil {
 			t.Errorf("%s: embedded tree missing %s/plugin.go: %v", p.Name, dir, err)
 		}
-		// assets/ is what every plugin serves; an empty one means the embed
+		// The SPA mount serves the consuming app's build or Node server.
+		if dir == "spa" {
+			continue
+		}
+		// assets/ is what the bundled plugins serve; an empty one means the embed
 		// pattern for it was dropped or mistyped.
 		entries, err := fs.ReadDir(src, path.Join(dir, "assets"))
 		if err != nil {

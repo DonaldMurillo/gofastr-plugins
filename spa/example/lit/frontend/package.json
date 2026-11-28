@@ -1,0 +1,16 @@
+{
+  "name": "gofastr-spa-lit",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build"
+  },
+  "dependencies": {
+    "lit": "3.3.3",
+    "@lit-labs/router": "0.1.4"
+  },
+  "devDependencies": {
+    "vite": "8.4.0"
+  }
+}

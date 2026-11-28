@@ -19,6 +19,9 @@ Rich Text editor, etc.) opt in with a single `go get`.
   versioned `postMessage` capability bridge, and cannot reach host cookies, the
   DB, or the host DOM. See [`docs/PLAN.md`](docs/PLAN.md).
 
+The [SPA plugin](docs/spa.md) mounts your own frontend as a trusted same-origin
+app. It can serve a built bundle or proxy a running Node server.
+
 ## Layout
 
 ```
@@ -30,7 +33,8 @@ gofastr-plugins/
 ├── pdf/          the PDF viewer/editor/redactor — the plugin whose cage IS
 │                 the product: connect-src 'none' means a document opened for
 │                 redaction cannot be exfiltrated by the frame that edits it
-├── example/      ONE gofastr app that imports & mounts every plugin —
+├── spa/          mount your own SPA from build output or a running Node server
+├── example/      GoFastr app that mounts the bundled plugins —
 │                 the integration host, visual/e2e surface, completeness canary
 ├── posthog/      the packaged PostHog integration — NOT a sandboxed
 │                 iframe plugin: posthog-js runs in the host page, kept
@@ -89,7 +93,8 @@ are then stale.
 
 ## Recipes
 
-`example/` mounts every plugin so each one can be poked at. `recipes/` answers
+`example/` mounts the bundled plugins. The SPA plugin has [framework examples](docs/spa.md#run-a-framework-example)
+with a shared GoFastr API. `recipes/` answers
 the next question: what does a whole app that uses one look like?
 
 Two complete blogs, same domain and the same reading experience, differing in
