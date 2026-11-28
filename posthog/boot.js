@@ -29,8 +29,11 @@
     if (dnt === '1' || dnt === 'yes') return;
   }
 
+  var sdkURL = ASSETS + '/static/array.js';
   var s = document.createElement('script');
-  s.src = ASSETS + '/static/array.js'; // the real posthog-js loader
+  // The UI host runtime supplies the TrustedScriptURL on GoFastr versions
+  // that enforce Trusted Types.
+  s.src = window.__gofastr?._scriptURL?.(sdkURL) ?? sdkURL;
   s.async = true;
   s.onload = function () {
     var ph = window.posthog;

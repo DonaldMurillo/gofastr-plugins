@@ -406,7 +406,7 @@ jobs:
       - uses: actions/checkout@v5
         with:
           repository: DonaldMurillo/gofastr
-          ref: 67f3bea161208907f65586a51b41321b2f0488c4
+          ref: c3debffb29234c2a4ef23d7c19141ff60003f0c5
           path: gofastr-cli-source
           persist-credentials: false
       - name: Build the GoFastr CLI with project Go plugins

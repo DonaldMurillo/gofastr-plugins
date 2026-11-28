@@ -14,6 +14,11 @@ All notable changes to gofastr-plugins. Follows
 - **SPA examples** cover vanilla JavaScript, React, Vue, Svelte, Solid,
   Preact, Lit, Qwik, and Angular against a shared GoFastr API.
 
+### Fixed
+
+- The PostHog bootstrap loads its relayed SDK under GoFastr v0.99's default
+  Trusted Types policy.
+
 ### Changed — gofastr v0.97.0 (2026-11-20)
 
 Sixteen tags since v0.86.0, patch releases included. Most of the work is

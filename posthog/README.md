@@ -26,6 +26,11 @@ cookie ever lands on your domain. The isolation contract here is
 [`battery/relay`](https://github.com/DonaldMurillo/gofastr/blob/main/battery/relay/relay.go)'s,
 not the plugin cage's.
 
+Features that make the SDK load additional scripts, such as session replay,
+need a Trusted Types policy for those scripts on GoFastr v0.99 and newer.
+Use a policy limited to the relay's asset URLs. See
+[Analytics recipes](https://github.com/DonaldMurillo/gofastr/blob/main/framework/docs/content/analytics-recipes.md).
+
 ## What traffic flows where
 
 With the default mount (`/__gofastr/t`):
