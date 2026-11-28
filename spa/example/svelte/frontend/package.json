@@ -1,0 +1,17 @@
+{
+  "name": "gofastr-spa-svelte",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build"
+  },
+  "dependencies": {
+    "svelte": "5.59.2",
+    "@mateothegreat/svelte5-router": "2.16.19"
+  },
+  "devDependencies": {
+    "vite": "8.4.0",
+    "@sveltejs/vite-plugin-svelte": "7.3.2"
+  }
+}

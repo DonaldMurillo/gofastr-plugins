@@ -4,6 +4,21 @@ All notable changes to gofastr-plugins. Follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versions are
 `0.x-phase` until the platform API stabilises.
 
+### Added
+
+- **spa** mounts a trusted Node-backed or prebuilt single-page app on a
+  GoFastr route, with same-origin access to GoFastr APIs and Vite HMR support.
+- **SPA CLI plugin** runs the frontend server and GoFastr together with `gofastr dev`
+  and builds both with `gofastr build`. Configure it in
+  `gofastr.settings.yml`.
+- **SPA examples** cover vanilla JavaScript, React, Vue, Svelte, Solid,
+  Preact, Lit, Qwik, and Angular against a shared GoFastr API.
+
+### Fixed
+
+- The PostHog bootstrap loads its relayed SDK under GoFastr v0.99's default
+  Trusted Types policy.
+
 ### Changed — gofastr v0.97.0 (2026-11-20)
 
 Sixteen tags since v0.86.0, patch releases included. Most of the work is

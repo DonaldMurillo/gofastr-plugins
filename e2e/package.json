@@ -6,6 +6,7 @@
     "test": "tsc --noEmit && playwright test",
     "test:webkit": "playwright test --project=webkit",
     "test:chromium": "playwright test --project=chromium",
+    "test:spa": "node spa-frameworks.mjs",
     "test:headed": "playwright test --project=webkit --headed",
     "typecheck": "tsc --noEmit",
     "shots": "SHOTS=1 playwright test --project=shots"

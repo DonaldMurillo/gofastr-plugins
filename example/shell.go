@@ -39,6 +39,7 @@ var demoEntries = []demoEntry{
 	{"genui", "Generative UI", "/genui", "A model composes the view from a fixed registry of components — anything outside it is refused twice, once in Go and again in the frame.", "sandboxed", "🪄"},
 	{"sqlnotebook", "SQL Notebook", "/sqlnotebook", "A real SQLite engine compiled to WebAssembly, running in a frame that cannot reach the network.", "sandboxed", "🗃️"},
 	{"scanner", "Scanner", "/scanner", "The camera is unreachable from the frame, so this page holds it and sends pixels down — the decode happens in the cage.", "sandboxed", "🔍"},
+	{"spa", "Node SPA", "/spa", "Mount a Vite app and call GoFastr routes from the browser.", "trusted", "🌐"},
 }
 
 // recipeEntries are the whole-app recipes. They get their own sidebar section

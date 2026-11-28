@@ -1,0 +1,38 @@
+{
+  "version": 1,
+  "cli": { "analytics": false },
+  "projects": {
+    "counter": {
+      "projectType": "application",
+      "root": "",
+      "sourceRoot": ".",
+      "architect": {
+        "build": {
+          "builder": "@angular/build:application",
+          "options": {
+            "outputPath": { "base": "dist", "browser": "" },
+            "browser": "main.ts",
+            "index": "index.html",
+            "deployUrl": "/app/",
+            "styles": ["../../internal/demo/style.css"],
+            "tsConfig": "tsconfig.json",
+            "optimization": { "styles": { "inlineCritical": false } }
+          },
+          "configurations": {
+            "development": {
+              "optimization": false,
+              "sourceMap": true
+            }
+          }
+        },
+        "serve": {
+          "builder": "@angular/build:dev-server",
+          "options": {
+            "buildTarget": "counter:build:development",
+            "servePath": "/app/"
+          }
+        }
+      }
+    }
+  }
+}

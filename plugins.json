@@ -346,6 +346,23 @@
       "schema": "sqlnotebook.v1",
       "minHeight": "360px",
       "docs": "docs/sqlnotebook.md"
+    },
+    {
+      "name": "spa",
+      "modulePath": "github.com/DonaldMurillo/gofastr-plugins/spa",
+      "version": "0.1.0",
+      "description": "Mount a trusted single-page app on GoFastr. Serve a built frontend with client-side route fallback or proxy a running Node server with WebSocket support. The frontend calls GoFastr routes over the same origin.",
+      "isolation": "trusted-host-page",
+      "trusted": true,
+      "capabilities": [
+        "spa:serve"
+      ],
+      "optionalCapabilities": [
+        "spa:proxy"
+      ],
+      "frameworkCompat": ">=0.86.0",
+      "routePrefix": "/__gofastr/plugin/spa",
+      "docs": "docs/spa.md"
     }
   ]
 }

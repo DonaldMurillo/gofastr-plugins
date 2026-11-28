@@ -382,6 +382,45 @@ jobs:
           path: e2e/test-results/
           retention-days: 14
 
+  spa-frameworks:
+    name: spa framework matrix (chromium)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+          cache: true
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: |
+            e2e/package-lock.json
+            spa/example/**/package-lock.json
+      # Keep the CLI revision reproducible while its go_package support
+      # makes its way into the next tagged GoFastr release.
+      - uses: actions/checkout@v5
+        with:
+          repository: DonaldMurillo/gofastr
+          ref: c3debffb29234c2a4ef23d7c19141ff60003f0c5
+          path: gofastr-cli-source
+          persist-credentials: false
+      - name: Build the GoFastr CLI with project Go plugins
+        working-directory: gofastr-cli-source
+        run: go install ./cmd/gofastr
+      - name: Install browser dependencies
+        working-directory: e2e
+        run: |
+          npm ci
+          npx playwright install --with-deps chromium
+      - name: Exercise all frontend development and production flows
+        working-directory: e2e
+        run: npm run test:spa
+
   e2e:
     name: e2e (${{ matrix.browser }} ${{ matrix.shard }}/4)
     runs-on: ubuntu-latest
