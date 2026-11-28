@@ -1,0 +1,21 @@
+/* gofastr:allow(GOFASTR1809) The standalone SPA examples share this stylesheet. */
+:root {
+  font: 1.0625rem/1.6 system-ui, sans-serif;
+  color-scheme: light dark;
+}
+
+main {
+  max-width: 36rem;
+  margin: 4rem auto;
+  padding: 0 1rem;
+}
+
+nav {
+  display: flex;
+  gap: 1.25rem;
+  border-bottom: 1px solid GrayText;
+  padding-bottom: 0.75rem;
+}
+
+[aria-current="page"] { font-weight: 700; }
+button { font: inherit; padding: 0.35rem 0.8rem; }

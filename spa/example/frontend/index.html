@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>GoFastr SPA demo</title>
+    <link rel="stylesheet" href="./style.css">
+    <script type="module" src="./main.js"></script>
+  </head>
+  <body>
+    <main>
+      <nav aria-label="Demo">
+        <a href="%BASE_URL%" data-route>Counter</a>
+        <a href="%BASE_URL%about" data-route>About</a>
+      </nav>
+      <section id="counter">
+        <h1>GoFastr counter</h1>
+        <p>Current count <output aria-live="polite">…</output></p>
+        <button type="button">Increment</button>
+        <p id="status" role="status"></p>
+      </section>
+      <section id="about" hidden>
+        <h1>About this demo</h1>
+        <p>Vite renders the frontend. GoFastr serves the app and stores the counter in memory.</p>
+      </section>
+    </main>
+  </body>
+</html>

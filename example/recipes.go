@@ -36,6 +36,7 @@ type recipePage struct {
 	Points  []point  // the decisions worth knowing
 	Files   []srcRef // the files worth opening first
 	Docs    []link   // README, docs page
+	Source  string   // source directory when outside recipes/
 }
 
 type point struct {
@@ -194,21 +195,42 @@ var recipePages = []recipePage{
 	},
 }
 
+var spaPage = recipePage{
+	Title:   "Node SPA",
+	Lede:    "Mount a Vite app on GoFastr and call a Go API from the browser.",
+	Command: "cd spa/example/backend\ngofastr plugin trust spa --allow-override dev --allow-hook pre:build\ngofastr dev",
+	Port:    "Open http://localhost:8080/app/",
+	Points: []point{
+		{"Development", "<code>gofastr dev</code> starts the frontend dev server and GoFastr together using the settings extension."},
+		{"Counter API", "Click Increment to send a POST to GoFastr, then reload the About page to try a client-side route."},
+		{"Framework examples", "Vanilla JavaScript, React, Vue, Svelte, Solid, Preact, Lit, Qwik, and Angular use the same counter API."},
+	},
+	Files: []srcRef{
+		{"spa/example/internal/demo/demo.go", "mounts the SPA and serves the shared counter API"},
+		{"spa/example/frontend/vite.config.js", "sets the frontend base path"},
+	},
+	Docs:   []link{{"SPA setup", repoTree + "/docs/spa.md"}},
+	Source: "spa/example",
+}
+
 // registerRecipePages mounts a landing page per recipe. Registered alongside the
 // gallery shell so they sit on the same router as the plugin routes.
 func registerRecipePages(rt interface {
 	Get(string, http.Handler)
 }) {
 	for _, p := range recipePages {
-		body := recipePageHTML(p)
-		rt.Get("/recipes/"+p.Slug, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			// Same relaxation the shell takes, and for the same reason: this page
-			// carries an inline <style>. It frames nothing, so frame-src stays out.
-			w.Header().Set("Content-Security-Policy",
-				"default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; frame-ancestors 'self'; base-uri 'self'")
-			render.RespondHTML(w, render.HTML(body))
-		}))
+		rt.Get("/recipes/"+p.Slug, recipePageHandler(p))
 	}
+}
+
+func recipePageHandler(p recipePage) http.Handler {
+	body := recipePageHTML(p)
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// The landing page uses inline styles and the gallery frames it same-origin.
+		w.Header().Set("Content-Security-Policy",
+			"default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; frame-ancestors 'self'; base-uri 'self'")
+		render.RespondHTML(w, render.HTML(body))
+	})
 }
 
 func recipePageHTML(p recipePage) string {
@@ -237,6 +259,10 @@ func recipePageHTML(p recipePage) string {
 	if p.Port != "" {
 		run += "\n# " + html.EscapeString(p.Port)
 	}
+	source := p.Source
+	if source == "" {
+		source = "recipes/" + p.Slug
+	}
 
 	return strings.NewReplacer(
 		"{{TITLE}}", html.EscapeString(p.Title),
@@ -245,7 +271,7 @@ func recipePageHTML(p recipePage) string {
 		"{{POINTS}}", points.String(),
 		"{{FILES}}", files.String(),
 		"{{DOCS}}", docs.String(),
-		"{{SRC}}", repoTree+"/recipes/"+p.Slug,
+		"{{SRC}}", repoTree+"/"+source,
 	).Replace(recipePageTemplate)
 }
 
