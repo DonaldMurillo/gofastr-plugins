@@ -10,26 +10,26 @@
 // Canonical doc (schema monaco-v1): { code, language }.
 // All editing stays IN-FRAME; the only host channel is postMessage.
 
-import * as monaco from "monaco-editor/esm/vs/editor/editor.api";
+import * as monaco from "monaco-editor/editor/editor.api.js";
 
 // Basic-language contributions register the monarch tokenizer for each language
 // (main-thread syntax highlighting — works worker-free). Richer language
 // services (completions/diagnostics) need workers and are OFF by default.
-import "monaco-editor/esm/vs/basic-languages/javascript/javascript.contribution";
-import "monaco-editor/esm/vs/basic-languages/typescript/typescript.contribution";
-import "monaco-editor/esm/vs/basic-languages/go/go.contribution";
-import "monaco-editor/esm/vs/basic-languages/python/python.contribution";
-import "monaco-editor/esm/vs/basic-languages/markdown/markdown.contribution";
-import "monaco-editor/esm/vs/basic-languages/html/html.contribution";
-import "monaco-editor/esm/vs/basic-languages/css/css.contribution";
-import "monaco-editor/esm/vs/basic-languages/sql/sql.contribution";
-import "monaco-editor/esm/vs/basic-languages/yaml/yaml.contribution";
-import "monaco-editor/esm/vs/basic-languages/shell/shell.contribution";
+import "monaco-editor/languages/definitions/javascript/register.js";
+import "monaco-editor/languages/definitions/typescript/register.js";
+import "monaco-editor/languages/definitions/go/register.js";
+import "monaco-editor/languages/definitions/python/register.js";
+import "monaco-editor/languages/definitions/markdown/register.js";
+import "monaco-editor/languages/definitions/html/register.js";
+import "monaco-editor/languages/definitions/css/register.js";
+import "monaco-editor/languages/definitions/sql/register.js";
+import "monaco-editor/languages/definitions/yaml/register.js";
+import "monaco-editor/languages/definitions/shell/register.js";
 
 // The editor.worker.js source, inlined as a string by build.mjs (onLoad plugin).
 // Used ONLY when the host opts into workers (config.workers === true); the
 // default worker-free path never constructs a real Worker.
-import editorWorkerSource from "monaco-editor/esm/vs/editor/editor.worker.js";
+import editorWorkerSource from "monaco-editor/editor/editor.worker.js";
 
 import { PROTOCOL_VERSION, sendEvent, createRouter, type HandlerMap } from "./protocol";
 import { applyTokens, applyScheme, sampleAppliedTokens, monacoThemeData } from "./theme";

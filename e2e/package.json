@@ -2,6 +2,9 @@
   "name": "gofastr-plugins-e2e",
   "version": "1.0.0",
   "description": "",
+  "engines": {
+    "node": ">=24"
+  },
   "scripts": {
     "test": "tsc --noEmit && playwright test",
     "test:webkit": "playwright test --project=webkit",
@@ -14,9 +17,9 @@
   "author": "",
   "license": "ISC",
   "devDependencies": {
-    "@axe-core/playwright": "^4.12.1",
-    "@playwright/test": "^1.61.1",
-    "@types/node": "^26.1.1",
+    "@axe-core/playwright": "^4.14.1",
+    "@playwright/test": "^1.65.2",
+    "@types/node": "^24.19.4",
     "typescript": "^7.0.2"
   },
   "private": true

@@ -1,9 +1,9 @@
 // Build script for the sqlnotebook in-frame bundle.
 //
-// Emits TWO committed artifacts into ../assets/ (the Go plugin go:embed's them):
+// Emits the committed artifacts into ../assets/ (the Go plugin embeds them):
 //   - notebook.js — single self-contained IIFE (esbuild --bundle --format=iife
 //     --minify) of src/notebook.ts. It bundles NO sql.js: the emscripten glue
-//     (sql-wasm.js) is vendored in assets/ and loaded by the frame document as
+//     (sql-wasm.js) is loaded by the frame document as
 //     its own <script src>, and the .wasm bytes arrive over the postMessage
 //     bridge (sqlnb/init). Nothing here fetches anything at runtime.
 //   - frame.html  — the opaque-origin frame document, copied from
@@ -14,13 +14,16 @@
 //     AssetSpec.ContentType on the Go side, where an empty content type is a
 //     silent 200-with-unparseable-bytes (gofastr#303).
 //
-// Deterministic: `npm ci && npm run build` reproduces both files byte-for-byte
-// for a fixed dep set (the IIFE is minified and stable; html/css are copied).
+//   - sql-wasm.js and sql-wasm.wasm — the browser build copied from the
+//     locked sql.js package. Keep the served asset names stable.
+//
+// `npm ci && npm run build` reproduces all four files for a fixed dependency set.
 //
 // Run from this directory: `npm run build`.
 
 import { build } from "esbuild";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { copyFile, mkdir, readFile, writeFile } from "node:fs/promises";
+import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
 import path from "node:path";
 import { createHash } from "node:crypto";
@@ -29,6 +32,7 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 const srcDir = path.join(here, "src");
 const frameDir = path.join(here, "frame");
 const assetsDir = path.join(here, "..", "assets");
+const require = createRequire(import.meta.url);
 
 const banner = {
   js: "/* GoFastr SQL notebook — sqlnotebook protocol v1, schemaVersion sqlnotebook.v1. Built IIFE (no sql.js inside: the glue loads via <script src>, the wasm arrives over the bridge); do not edit by hand. */",
@@ -76,6 +80,11 @@ async function main() {
   }
   const framed = html.replace(CSS_LINK, "  <style>\n" + css + "  </style>");
   await writeFile(path.join(assetsDir, "frame.html"), framed, "utf8");
+
+  await Promise.all([
+    copyFile(require.resolve("sql.js/dist/sql-wasm-browser.js"), path.join(assetsDir, "sql-wasm.js")),
+    copyFile(require.resolve("sql.js/dist/sql-wasm-browser.wasm"), path.join(assetsDir, "sql-wasm.wasm")),
+  ]);
 
   // Report sizes for the build log.
   const raw = Buffer.byteLength(jsOut.text, "utf8");

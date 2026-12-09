@@ -88,7 +88,8 @@ type demoDataset struct {
 	edits map[string]map[string]string // rowID → field → value
 }
 
-// row builds row n purely from the formulas, then applies any edit overlay.
+// row builds row n from the formulas and the edit overlay. The caller holds
+// the dataset's read lock so filtering, sorting, and paging see the same edits.
 func (d *demoDataset) row(n int) datagrid.Row {
 	t := (n * 7919) % 9973
 	id := fmt.Sprintf("ROW-%06d", n)
@@ -101,29 +102,58 @@ func (d *demoDataset) row(n int) datagrid.Row {
 		"amount":  fmt.Sprintf("%d.%d", t/10, t%10),
 		"status":  demoGridStatuses[n%4],
 	}
-	d.mu.RLock()
 	if byField, ok := d.edits[id]; ok {
 		for k, v := range byField {
 			cells[k] = v
 		}
 	}
-	d.mu.RUnlock()
 	return datagrid.Row{ID: id, Cells: cells}
 }
 
 // rows is the plugin's WithRowsSource: filter → sort → page, all here.
 func (d *demoDataset) rows(_ context.Context, q datagrid.RowsQuery) (datagrid.RowsPage, error) {
+	d.mu.RLock()
+	defer d.mu.RUnlock()
+
+	if q.Filter == "" && len(q.Sort) == 0 {
+		end := min(q.EndRow, demoGridRows)
+		page := make([]datagrid.Row, 0, max(0, end-q.StartRow))
+		for n := q.StartRow; n < end; n++ {
+			page = append(page, d.row(n))
+		}
+		return datagrid.RowsPage{Rows: page, LastRow: demoGridRows}, nil
+	}
+
 	numeric := map[string]bool{}
 	for _, c := range q.Columns {
 		if c.Type == "number" {
 			numeric[c.Field] = true
 		}
 	}
+	sortKeys := make([]struct {
+		field      string
+		descending bool
+		text       []string
+		number     []float64
+	}, len(q.Sort))
+	for i, model := range q.Sort {
+		key := &sortKeys[i]
+		key.field = model.Field
+		key.descending = model.Dir == "desc"
+		if numeric[key.field] {
+			key.number = make([]float64, demoGridRows)
+		} else {
+			key.text = make([]string, demoGridRows)
+		}
+	}
 	filter := strings.ToLower(q.Filter)
 	idx := make([]int, 0, demoGridRows)
 	for n := range demoGridRows {
+		var row datagrid.Row
+		if filter != "" || len(sortKeys) > 0 {
+			row = d.row(n)
+		}
 		if filter != "" {
-			row := d.row(n)
 			hit := false
 			for _, v := range row.Cells {
 				if strings.Contains(strings.ToLower(v), filter) {
@@ -135,40 +165,43 @@ func (d *demoDataset) rows(_ context.Context, q datagrid.RowsQuery) (datagrid.Ro
 				continue
 			}
 		}
+		for _, key := range sortKeys {
+			value := row.Cells[key.field]
+			if key.number != nil {
+				key.number[n], _ = strconv.ParseFloat(value, 64)
+			} else {
+				key.text[n] = value
+			}
+		}
 		idx = append(idx, n)
 	}
 	// Stable chained sort: cmp == 0 on equal keys is what makes the chain
 	// work — the NEXT key (and ultimately the stable insertion order)
 	// decides ties. Returning non-zero for equals silently disables every
 	// secondary sort key.
-	sort.SliceStable(idx, func(a, b int) bool {
-		ra, rb := d.row(idx[a]), d.row(idx[b])
-		for _, s := range q.Sort {
-			va, vb := ra.Cells[s.Field], rb.Cells[s.Field]
-			var cmp int
-			if numeric[s.Field] {
-				fa, _ := strconv.ParseFloat(va, 64)
-				fb, _ := strconv.ParseFloat(vb, 64)
+	if len(sortKeys) > 0 {
+		sort.SliceStable(idx, func(a, b int) bool {
+			left, right := idx[a], idx[b]
+			for _, key := range sortKeys {
+				var order int
 				switch {
-				case fa < fb:
-					cmp = -1
-				case fa > fb:
-					cmp = 1
-				default:
-					cmp = 0
+				case key.number == nil:
+					order = strings.Compare(key.text[left], key.text[right])
+				case key.number[left] < key.number[right]:
+					order = -1
+				case key.number[left] > key.number[right]:
+					order = 1
 				}
-			} else {
-				cmp = strings.Compare(va, vb)
+				if key.descending {
+					order = -order
+				}
+				if order != 0 {
+					return order < 0
+				}
 			}
-			if s.Dir == "desc" {
-				cmp = -cmp
-			}
-			if cmp != 0 {
-				return cmp < 0
-			}
-		}
-		return false
-	})
+			return false
+		})
+	}
 	lastRow := len(idx)
 	if q.StartRow >= len(idx) {
 		return datagrid.RowsPage{Rows: []datagrid.Row{}, LastRow: lastRow}, nil

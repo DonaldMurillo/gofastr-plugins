@@ -23,7 +23,7 @@ import (
 //     is missing or misspelled — assert every registry plugin has its
 //     plugin.go and a non-empty assets/ in the tree.
 //   - a pattern quietly bloats the binary past the budget — assert the total
-//     embedded byte count stays under 20 MB.
+//     embedded byte count stays under the size budget.
 func TestSourceCoversRegistryAndStaysSlim(t *testing.T) {
 	src := Source()
 
@@ -81,10 +81,10 @@ func TestSourceCoversRegistryAndStaysSlim(t *testing.T) {
 		}
 	}
 
-	// (c) Total size budget. The bundles ship prebuilt JS (pdf viewer.js is
-	// ~2.7 MB, mermaid diagram.js ~2.5 MB, geomap map.js ~1.1 MB), so the
-	// floor is high — but a sudden doubling means an embed pattern went greedy.
-	const sizeBudget = 20 << 20 // 20 MB
+	// (c) Total size budget. With Mermaid 12 and the bundled editor and map
+	// workers, the embedded trees total 21.2 MiB. Keep the ceiling close enough to
+	// catch newly embedded build caches or dependency directories.
+	const sizeBudget = 22 << 20 // 22 MiB
 	fs.WalkDir(src, ".", func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
@@ -100,10 +100,10 @@ func TestSourceCoversRegistryAndStaysSlim(t *testing.T) {
 		return nil
 	})
 	if totalBytes >= sizeBudget {
-		t.Errorf("embedded source is %d bytes (>=%d MB budget); a pattern "+
+		t.Errorf("embedded source is %d bytes (>=%d MiB budget); a pattern "+
 			"likely swallowed something it should not", totalBytes, sizeBudget>>20)
 	}
-	t.Logf("embedded source totals %.1f MB", float64(totalBytes)/(1<<20))
+	t.Logf("embedded source totals %.1f MiB", float64(totalBytes)/(1<<20))
 }
 
 // TestSourceEmbedsEveryTrackedJSSubdir is the guard for the failure mode the
