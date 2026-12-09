@@ -4,6 +4,9 @@
   "version": "0.0.0-dev",
   "description": "In-frame barcode scanner bundle for the GoFastr scanner plugin. Builds a single IIFE (@zxing/library) that runs inside the opaque-origin sandboxed iframe and speaks protocol v1 to the host over postMessage: the camera is unreachable from an opaque origin, so the HOST captures and pushes grayscale scanFrame events across the bridge, the cage decodes with zxing and answers every frame with a frameDone ack — one frame in flight, the ack is the flow control. Pure JS decode, no wasm, no network.",
   "type": "module",
+  "engines": {
+    "node": ">=24"
+  },
   "scripts": {
     "build": "npm run typecheck && node build.mjs",
     "typecheck": "tsc --noEmit"
@@ -12,7 +15,7 @@
     "@zxing/library": "0.23.0"
   },
   "devDependencies": {
-    "esbuild": "0.25.0",
+    "esbuild": "0.28.2",
     "typescript": "^7.0.2"
   }
 }

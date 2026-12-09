@@ -51,6 +51,18 @@ function cssInjectPlugin() {
   };
 }
 
+// MapLibre 6 ships a separate, self-contained module worker. Include its
+// source in the page bundle so the runtime can start it under worker-src blob:.
+const workerSourcePlugin = {
+  name: "geomap-worker-source",
+  setup(b) {
+    b.onLoad({ filter: /maplibre-gl-worker\.mjs$/ }, async ({ path }) => ({
+      contents: (await readFile(path, "utf8")).replace(/\n\/\/# sourceMappingURL=[^\n]*\n?$/, ""),
+      loader: "text",
+    }));
+  },
+};
+
 async function main() {
   await mkdir(assetsDir, { recursive: true });
 
@@ -67,7 +79,7 @@ async function main() {
     banner,
     sourcemap: false,
     logLevel: "info",
-    plugins: [cssInjectPlugin()],
+    plugins: [cssInjectPlugin(), workerSourcePlugin],
   });
 
   const jsOut = result.outputFiles[0];

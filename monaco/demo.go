@@ -192,12 +192,12 @@ const demoPage = `<!doctype html>
 <main>
   <section class="hero">
     <h2>The VS Code editor.<br>No workers, no origin, no network.</h2>
-    <p class="lead">Monaco 0.52.2 boots inside an <strong>opaque-origin iframe</strong> with zero web workers — the cage forbids worker construction, so highlighting runs on the main thread. Every control on the strip below reconfigures the live editor over the postMessage bridge: flip a toggle and watch the frame apply it in place, without reloading.</p>
+    <p class="lead">Monaco 0.58.0 boots inside an <strong>opaque-origin iframe</strong> with zero web workers — the cage forbids worker construction, so highlighting runs on the main thread. Every control on the strip below reconfigures the live editor over the postMessage bridge: flip a toggle and watch the frame apply it in place, without reloading.</p>
     <p class="badges" aria-label="Facts">
       <span class="badge badge-primary">workers: none</span>
       <span class="badge">sandbox=&quot;allow-scripts&quot;</span>
       <span class="badge">connect-src 'none'</span>
-      <span class="badge">monaco 0.52.2 · 12 languages</span>
+      <span class="badge">monaco 0.58.0 · 12 languages</span>
     </p>
   </section>
 

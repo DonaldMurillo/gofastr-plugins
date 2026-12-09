@@ -16,7 +16,7 @@ import (
 // them to match js/package.json — mermaid's page shipped a version twelve
 // releases stale because nothing checks prose.
 const (
-	PdfjsVersion  = "6.2.108"
+	PdfjsVersion  = "6.5.438"
 	PdfLibVersion = "1.17.1"
 )
 

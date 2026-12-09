@@ -78,7 +78,7 @@ const e2eKey = "phc_e2e0000000000000000000"
 // fixtureJS is the pinned real posthog-js bundle, loaded once. The
 // filename carries the version; the loader is the single place to bump.
 var fixtureJS = sync.OnceValues(func() ([]byte, error) {
-	return os.ReadFile(filepath.Join("testdata", "posthog-js-1.418.17.min.js"))
+	return os.ReadFile(filepath.Join("testdata", "posthog-js-1.458.0.min.js"))
 })
 
 // ─── the fake vendor upstream ──────────────────────────────────────────

@@ -458,15 +458,17 @@ test("a search with no matches says so instead of failing silently", async ({ pa
 // ---------------------------------------------------------------------------
 
 test("clustering folds nearby pins into a counted bubble and expands on click", async ({ page }) => {
-  // Clustering is computed by a GeoJSON source, which only exists once the style
-  // has loaded — that needs a route to tiles.openfreemap.org. Everything else in
-  // this spec works offline; this one test cannot, so skip rather than fail on a
-  // network gap.
-  const styled = await page
-    .waitForFunction(() => window.__mapStyleLoaded === true, undefined, { timeout: 15_000 })
-    .then(() => true)
-    .catch(() => false);
-  test.skip(!styled, "map style did not load (no route to tiles.openfreemap.org) — clustering needs it");
+  // The cluster source needs a loaded style. Serve a minimal style so this
+  // exercises the real MapLibre worker independently of the tile service.
+  await page.route("https://tiles.openfreemap.org/styles/*", (route) =>
+    route.fulfill({
+      headers: { "access-control-allow-origin": "*" },
+      json: { version: 8, sources: {}, layers: [] },
+    }),
+  );
+  await page.reload();
+  await ready(page);
+  await page.waitForFunction(() => window.__mapStyleLoaded === true);
 
   // Three pins within a cluster radius of each other at the world view.
   await clickMap(page, -15, -10);

@@ -444,7 +444,7 @@ class TourSession {
     this.skipBtn.type = "button";
     this.skipBtn.className = "gofastr-tour-skip";
     this.skipBtn.setAttribute("aria-label", "Skip tour");
-    this.skipBtn.innerHTML = "&times;";
+    this.skipBtn.textContent = "×";
     this.bubble.appendChild(this.skipBtn);
 
     this.bodyEl = document.createElement("div");
@@ -551,7 +551,11 @@ class TourSession {
       this.titleEl.style.display = "none";
       if (typeof step.render === "function") step.render(this.bodyEl);
       else if (step.content instanceof Node) this.bodyEl.appendChild(step.content);
-      else if (typeof step.html === "string") this.bodyEl.innerHTML = step.html;
+      else if (typeof step.html === "string") {
+        // GoFastr's policy accepts the same app-authored markup as this option.
+        const host = window as Window & { __gofastr?: { _html?: (html: string) => string } };
+        this.bodyEl.innerHTML = host.__gofastr?._html?.(step.html) ?? step.html;
+      }
     } else {
       this.titleEl.style.display = "";
       this.titleEl.textContent = step.title;

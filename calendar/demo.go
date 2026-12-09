@@ -319,7 +319,11 @@ const demoReadoutJS = `(function () {
       if (req) req.textContent = fmtDelta(mv.requestedWallMinutes);
       if (wall) wall.textContent = fmtDelta(mv.actualWallMinutes);
       if (el) el.textContent = fmtDelta(mv.elapsedMinutes);
-      if (note && mv.note) note.innerHTML = '<strong>' + String(mv.note).replace(/&/g, '&amp;').replace(/</g, '&lt;') + '</strong>';
+      if (note && mv.note) {
+        var strong = document.createElement('strong');
+        strong.textContent = mv.note;
+        note.replaceChildren(strong);
+      }
       if (zone) zone.textContent = mv.title + ' · ' + mv.zone + ' · ' + (mv.zoneAbbr || '') + ' (UTC' + (mv.offsetMinutes === 0 ? '' : (mv.offsetMinutes > 0 ? '+' : '−') + String(Math.abs(mv.offsetMinutes / 60)).replace(/\\.0$/, '') + ':00' + '') + ') after the move';
     }
   }

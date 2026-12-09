@@ -17,8 +17,8 @@ import (
 // mermaid's page shipped a version twelve releases stale because nothing
 // checks prose.
 const (
-	SQLiteVersion = "3.49.1"
-	SqlJsVersion  = "1.14.2"
+	SQLiteVersion = "3.54.1"
+	SqlJsVersion  = "1.17.0"
 )
 
 // schemeFromCookie reads the persisted color scheme (set by the demo toggle).

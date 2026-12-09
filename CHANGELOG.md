@@ -4,6 +4,38 @@ All notable changes to gofastr-plugins. Follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versions are
 `0.x-phase` until the platform API stabilises.
 
+### Changed — Node.js tooling
+
+- Standardized JavaScript builds and browser tests on Node.js 24, which
+  supports the scanner's ZXing dependency.
+- Updated Playwright and axe-core and aligned the browser harness's Node
+  types with the runtime.
+- Monaco bundles DOMPurify 3.5.1, which resolves the npm audit advisories.
+- The Data Grid demo computes each sort key once and reads unsorted pages
+  directly so sorting and CSV export stay responsive under load.
+
+### Changed — bundled plugin dependencies
+
+- Updated the shipped JavaScript dependencies and rebuilt all sixteen plugin
+  bundles. The refresh includes Mermaid 12.4.1, Monaco 0.58.0, MapLibre 6.21.0,
+  AG Grid 36.3.0, PDF.js 6.5.438, markdown-it 15.0.3, and sql.js 1.17.0.
+- Monaco loads its individual language registrations through the new package
+  exports and bundles the opt-in worker as a self-contained script.
+- Geomap starts the MapLibre 6 worker from the bundled source under the
+  existing page policy. Its clustering test runs with a local style.
+- The SQL notebook build copies the locked browser engine and glue from sql.js.
+  Its demo now runs SQLite 3.54.1.
+- The embedded plugin source trees total 21.2 MiB with the refreshed assets.
+  The ejection size check allows 22 MiB.
+- The PostHog browser tests use the SDK bundle from posthog-js 1.458.0.
+
+### Changed — GoFastr v0.99.0
+
+- The tour and PostHog bootstrap use the GoFastr Trusted Types policy for
+  app-authored tour HTML and the first-party analytics script URL. The calendar
+  demo renders move notes as text.
+- Updated the framework dependency and its OpenTelemetry and WebSocket dependencies.
+
 ### Changed — gofastr v0.97.0 (2026-11-20)
 
 Sixteen tags since v0.86.0, patch releases included. Most of the work is

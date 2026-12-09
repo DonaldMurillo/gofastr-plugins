@@ -9,10 +9,10 @@
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
-    "ag-grid-community": "36.1.0"
+    "ag-grid-community": "36.3.0"
   },
   "devDependencies": {
-    "esbuild": "0.25.0",
+    "esbuild": "0.28.2",
     "typescript": "^7.0.2"
   }
 }

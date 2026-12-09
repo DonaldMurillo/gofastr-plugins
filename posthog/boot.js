@@ -30,7 +30,9 @@
   }
 
   var s = document.createElement('script');
-  s.src = ASSETS + '/static/array.js'; // the real posthog-js loader
+  var loader = ASSETS + '/static/array.js';
+  // The GoFastr kernel is loaded ahead of registered host scripts.
+  s.src = window.__gofastr?._scriptURL?.(loader) ?? loader;
   s.async = true;
   s.onload = function () {
     var ph = window.posthog;

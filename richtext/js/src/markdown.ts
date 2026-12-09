@@ -18,7 +18,7 @@
 // wrappers (our cells hold block+), and GFM task lists (- [ ] / - [x]) map to
 // task_list/task_item. Unknown/unsupported tokens degrade to text, never throw.
 
-import MarkdownIt from "markdown-it";
+import MarkdownIt, { type Env, type MarkdownIt as MarkdownItInstance } from "markdown-it";
 import { MarkdownParser, MarkdownSerializer } from "prosemirror-markdown";
 import type { MarkdownSerializerState } from "prosemirror-markdown";
 import type { Node as PMNode, Mark } from "prosemirror-model";
@@ -271,7 +271,7 @@ export function serializeMarkdown(doc: PMNode): string {
 type Tok = {
   type: string;
   tag?: string;
-  attrs?: [string, string][] | null;
+  attrs?: [string, string | number][] | null;
   content?: string;
   children?: Tok[] | null;
   level: number;
@@ -285,7 +285,7 @@ function tokenAttrs(tok: Tok): Record<string, string> {
   const attrs = tok.attrs || [];
   for (let i = 0; i < attrs.length; i++) {
     const pair = attrs[i];
-    out[pair[0]] = pair[1];
+    out[pair[0]] = String(pair[1]);
   }
   return out;
 }
@@ -438,10 +438,10 @@ function normalizeTokens(tokens: Tok[]): Tok[] {
 // ProseMirror parser sees it. MarkdownParser only ever calls `.parse()`, but
 // its constructor demands the full MarkdownIt interface — hence the cast.
 const normalizedTokenizer = {
-  parse(text: string, env?: object) {
-    return normalizeTokens(md.parse(text, env || {}));
+  parse(text: string, env: Env = {}) {
+    return normalizeTokens(md.parse(text, env));
   },
-} as unknown as MarkdownIt;
+} as unknown as MarkdownItInstance;
 
 const parser = new MarkdownParser(schema, normalizedTokenizer, {
   paragraph: { block: "paragraph" },

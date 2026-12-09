@@ -263,13 +263,13 @@ jobs:
         working-directory: ${{ matrix.plugin }}/js
     steps:
       - uses: actions/checkout@v5
-      - uses: actions/setup-node@v5
+      - uses: actions/setup-node@v7
         with:
-          node-version: 22
+          node-version-file: .node-version
           cache: npm
           cache-dependency-path: ${{ matrix.plugin }}/js/package-lock.json
 
-      - run: npm ci
+      - run: npm ci --engine-strict
       - run: npm run typecheck
       - run: npm test --if-present # richtext ships a test suite; monaco/tour don't (no-op)
 
@@ -310,15 +310,15 @@ jobs:
         with:
           go-version-file: go.mod
           cache: true
-      - uses: actions/setup-node@v5
+      - uses: actions/setup-node@v7
         with:
-          node-version: 22
+          node-version-file: .node-version
           cache: npm
           cache-dependency-path: e2e/package-lock.json
       - name: install
         working-directory: e2e
         run: |
-          npm ci
+          npm ci --engine-strict
           npx playwright install --with-deps chromium
       - name: capture
         working-directory: e2e
@@ -355,15 +355,15 @@ jobs:
         with:
           go-version-file: go.mod
           cache: true
-      - uses: actions/setup-node@v5
+      - uses: actions/setup-node@v7
         with:
-          node-version: 22
+          node-version-file: .node-version
           cache: npm
           cache-dependency-path: e2e/package-lock.json
       - name: install
         working-directory: e2e
         run: |
-          npm ci
+          npm ci --engine-strict
           npx playwright install --with-deps chromium webkit
       - name: profile
         working-directory: e2e
@@ -415,16 +415,16 @@ jobs:
         with:
           go-version-file: go.mod
           cache: true
-      - uses: actions/setup-node@v5
+      - uses: actions/setup-node@v7
         with:
-          node-version: 22
+          node-version-file: .node-version
           cache: npm
           cache-dependency-path: e2e/package-lock.json
 
       - name: install
         working-directory: e2e
         run: |
-          npm ci
+          npm ci --engine-strict
           npx playwright install --with-deps ${{ matrix.browser }}
 
       - name: typecheck
