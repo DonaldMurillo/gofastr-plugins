@@ -9,10 +9,10 @@
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
-    "mermaid": "11.16.1"
+    "mermaid": "12.4.1"
   },
   "devDependencies": {
-    "esbuild": "0.25.0",
+    "esbuild": "0.28.2",
     "typescript": "^7.0.2"
   }
 }

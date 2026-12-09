@@ -179,6 +179,9 @@ GOWORK=off go build ./...
 
 ## Testing
 
+Use Node.js 24 for JavaScript bundle builds and Playwright. In a plugin's
+`js/` directory, run `npm ci` and `npm run build` to refresh its embedded assets.
+
 Two layers, because this project is UI-heavy and engine differences are real
 (several shipped bugs were Safari-only and invisible to Chrome-based tests):
 

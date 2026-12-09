@@ -26,6 +26,7 @@
 
 import * as maplibregl from "maplibre-gl";
 import "maplibre-gl/dist/maplibre-gl.css";
+import workerSource from "maplibre-gl/dist/maplibre-gl-worker.mjs";
 
 // ---------------------------------------------------------------------------
 // Public types (named, owned here — consumers import these names, not helpers)
@@ -1156,6 +1157,10 @@ function createController(el: HTMLElement): MapController | null {
 
 function boot(): void {
   const mounts = Array.from(document.querySelectorAll<HTMLElement>("[data-fui-geomap]"));
+  if (mounts.length > 0) {
+    const worker = new Blob([workerSource], { type: "text/javascript" });
+    maplibregl.setWorkerUrl(URL.createObjectURL(worker));
+  }
   const all = mounts.map(createController).filter((c): c is MapController => c !== null);
   window.__gofastrGeomapAll = all;
   if (all.length > 0 && !window.__gofastrGeomap) window.__gofastrGeomap = all[0];

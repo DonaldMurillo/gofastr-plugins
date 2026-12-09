@@ -44,15 +44,25 @@ function monacoWorkerSourcePlugin() {
   return {
     name: "monaco-worker-source",
     setup(b) {
-      const filter = /monaco-editor\/esm\/vs\/editor\/editor\.worker\.js$/;
+      const filter = /monaco-editor\/editor\/editor\.worker\.js$/;
       b.onResolve({ filter }, (args) => ({
         path: args.path,
         namespace: "monaco-worker-src",
       }));
-      b.onLoad({ filter: /.*/, namespace: "monaco-worker-src" }, (args) => {
-        // Resolve the real file within node_modules from this script's location.
-        const resolved = nodeRequire.resolve(args.path);
-        const source = readFileSync(resolved, "utf8");
+      b.onLoad({ filter: /.*/, namespace: "monaco-worker-src" }, async (args) => {
+        // The package worker now has ESM imports. Bundle them before creating
+        // a classic blob worker so it never has to fetch relative modules.
+        const worker = await build({
+          entryPoints: [nodeRequire.resolve(args.path)],
+          bundle: true,
+          format: "iife",
+          target: ["es2020"],
+          platform: "browser",
+          minify: true,
+          legalComments: "none",
+          write: false,
+        });
+        const source = worker.outputFiles[0].text;
         return {
           contents: `export default ${JSON.stringify(source)};`,
           loader: "js",

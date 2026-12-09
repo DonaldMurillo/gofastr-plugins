@@ -14,7 +14,7 @@ months.
 
 | | measured |
 |---|---|
-| SQLite version in the frame | 3.49.1 |
+| SQLite version in the frame | 3.54.1 |
 | init, chromium | 28 ms |
 | init, webkit | 26 ms |
 | the same frame without the tier | `CompileError`, both engines |

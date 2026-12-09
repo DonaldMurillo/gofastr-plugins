@@ -9,8 +9,8 @@ import (
 
 // assetsFS holds the frame bundle: frame.html + notebook.js (built by
 // `npm run build` in sqlnotebook/js) plus the two sql.js dist files copied
-// verbatim (sql-wasm.js glue + sql-wasm.wasm engine, SQLite 3.49.1 as
-// shipped by sql.js 1.14.2). The Go plugin go:embed's them and serves them
+// from the browser build (sql-wasm.js glue + sql-wasm.wasm engine, SQLite 3.54.1 as
+// shipped by sql.js 1.17.0). The Go plugin go:embed's them and serves them
 // same-origin via pluginhost.AssetServer.
 //
 // The glob (not the directory form pdf/calendar use) so a stray dotfile in
