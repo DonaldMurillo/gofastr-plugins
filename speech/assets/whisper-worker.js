@@ -11,15 +11,16 @@
 // Runs strictly same-origin with single-threaded WASM (no COEP, no WebGPU
 // requirement, no blob-cached WASM factories under strict CSP).
 
-const COMPUTE_BASE_RE = /^\/__gofastr\/compute\/[A-Za-z0-9._-]+\/?$/;
+const COMPUTE_BASE_RE = /^\/__gofastr\/compute\/[a-z0-9_-]{1,64}\/?$/;
 const MODEL_NAME_RE = /^[A-Za-z0-9._-]+$/;
 
 const transformersLoads = new Map();
 const pipelines = new Map();
 let pipelineInitChain = Promise.resolve();
+let transcribeChain = Promise.resolve();
 
 function normalizeComputeBase(raw, label) {
-  if (typeof raw !== 'string' || !COMPUTE_BASE_RE.test(raw) || raw.includes('..')) {
+  if (typeof raw !== 'string' || !COMPUTE_BASE_RE.test(raw)) {
     throw new Error('speech-whisper: invalid ' + label);
   }
   return raw.endsWith('/') ? raw : raw + '/';
@@ -107,6 +108,12 @@ function getPipeline(id, model, config) {
   return initPromise;
 }
 
+function runSerialized(fn) {
+  const run = transcribeChain.then(fn);
+  transcribeChain = run.then(() => {}, () => {});
+  return run;
+}
+
 self.onmessage = async (event) => {
   const { id, fn, payload } = event.data || {};
   if (fn !== 'transcribe') {
@@ -126,11 +133,14 @@ self.onmessage = async (event) => {
 
     const opts = {};
     const lang = (payload && payload.language) || cfg.language || '';
-    if (lang && !model.endsWith('.en')) {
+    if (lang && !model.toLowerCase().endsWith('.en')) {
       opts.language = lang;
       opts.task = 'transcribe';
     }
-    const out = await transcriber(samples, opts);
+    // Single-threaded ONNX Runtime Web WASM rejects overlapping InferenceSession
+    // runs ("Session already started"); serialize inference calls without
+    // poisoning the queue on error.
+    const out = await runSerialized(() => transcriber(samples, opts));
     const text = out && typeof out.text === 'string' ? out.text.trim() : '';
     self.postMessage({ id, ok: true, result: { text } });
   } catch (err) {

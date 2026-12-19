@@ -13,8 +13,10 @@ OUT_DIR="${1:-./speech-runtime}"
 TF_VERSION="4.3.2"
 ORT_VERSION="1.31.0-dev.20260914-8d8527a0"
 
-# Pinned SHA-256 checksums of the final served assets.
-SHA_TRANSFORMERS="99c08668d556e0a1f0790e053f3e5308a046b0e1a96efd7837d83611597215a3"
+# Pinned SHA-256 checksums of the upstream unmodified assets (verified before
+# rewriting bare ESM specifiers so GNU and BSD sed trailing-newline differences
+# never break macOS).
+SHA_TRANSFORMERS_UPSTREAM="ecaf2c7dce4bcbe882d1ec6e67c2f537720e0e47169e5f7e60f2c019fba91682"
 SHA_ORT_BUNDLE="7c93a51e9906b246af505bbfbfa4e5806ebe70a081ab0ca0d34e1180293f4f8d"
 SHA_ORT_MJS="c57ca56328877353a575e51bbca6f18450027d6c9bf2307a2cb2c41363b4de9f"
 SHA_ORT_WASM="06ba057753da3847e4c24f02d91ab133455b0817c69a44993a9a53a2146df9e3"
@@ -38,12 +40,13 @@ verify_sha256() {
 
 mkdir -p "$OUT_DIR"
 TMP_DIR="$(mktemp -d)"
-trap 'rm -rf "$TMP_DIR"' EXIT
+trap 'rm -rf "$TMP_DIR"' EXIT INT TERM
 
 echo "Fetching @huggingface/transformers@${TF_VERSION}..."
 curl -fsSL "https://registry.npmjs.org/@huggingface/transformers/-/transformers-${TF_VERSION}.tgz" \
   -o "${TMP_DIR}/tf.tgz"
 tar -xzf "${TMP_DIR}/tf.tgz" -C "$TMP_DIR" package/dist/transformers.web.min.js
+verify_sha256 "${TMP_DIR}/package/dist/transformers.web.min.js" "$SHA_TRANSFORMERS_UPSTREAM"
 # Rewrite the bare ESM specifiers so browsers resolve onnxruntime-web same-origin
 # from the compute asset directory without a bundler or import map.
 sed -e 's|"onnxruntime-web/webgpu"|"./ort.webgpu.bundle.min.mjs"|g' \
@@ -53,7 +56,6 @@ if grep -q '"onnxruntime-' "${TMP_DIR}/transformers.web.min.js"; then
   echo "error: unresolved bare onnxruntime-* specifier remains in transformers.web.min.js" >&2
   exit 1
 fi
-verify_sha256 "${TMP_DIR}/transformers.web.min.js" "$SHA_TRANSFORMERS"
 rm -rf "${TMP_DIR}/package"
 
 echo "Fetching onnxruntime-web@${ORT_VERSION}..."

@@ -29,7 +29,7 @@ type guidance struct {
 // guidanceFor builds the post-add guidance for one plugin. destImport is the
 // consumer import path the rewrite produced (<module>/<dir>/<pkgDir>);
 // ejectedFrom is the version stamp for the docs link.
-func guidanceFor(name, pkgDir, destImport, ejectedFrom, docsPath string) guidance {
+func guidanceFor(name, pkgDir, planDir, destImport, ejectedFrom, docsPath string) guidance {
 	// Every plugin's constructor is New and every plugin has WithDemoPage, so
 	// the mount call is uniform. pkgDir is the Go package name (the directory),
 	// which for geomap is "geomap" even though the registry name is "map".
@@ -67,9 +67,12 @@ func guidanceFor(name, pkgDir, destImport, ejectedFrom, docsPath string) guidanc
 				"))",
 			destImport, pkgDir, pkgDir, pkgDir, pkgDir,
 		)
-		g.note = "Fetch the pinned Whisper runtime and model once via scripts/fetch-runtime.sh and " +
-			"scripts/fetch-model.sh, and allow microphone=(self) via framework.WithSecurityHeaders " +
-			"or middleware.SecurityHeaders."
+		g.note = fmt.Sprintf(
+			"Fetch the pinned Whisper runtime and model once via %s/scripts/fetch-runtime.sh and "+
+				"%s/scripts/fetch-model.sh, allow microphone=(self) via framework.WithSecurityHeaders, "+
+				"and ensure your app mounts uihost to serve /__gofastr/* assets.",
+			planDir, planDir,
+		)
 	}
 
 	if docsPath != "" {

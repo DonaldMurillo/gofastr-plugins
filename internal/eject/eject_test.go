@@ -503,5 +503,27 @@ func TestLoadMissingLockReturnsEmpty(t *testing.T) {
 	}
 }
 
+// TestWriteFileAtomicShellScriptExecutable verifies ejected *.sh scripts are
+// written with executable permissions (0o755) on POSIX systems and never fail on
+// Windows.
+func TestWriteFileAtomicShellScriptExecutable(t *testing.T) {
+	o := testOpts(t)
+	f := File{
+		Rel:     "internal/plugins/speech/scripts/fetch-runtime.sh",
+		Content: []byte("#!/usr/bin/env sh\necho ok\n"),
+	}
+	if err := writeFileAtomic(o, f); err != nil {
+		t.Fatalf("writeFileAtomic: %v", err)
+	}
+	full := filepath.Join(o.ProjectRoot, filepath.FromSlash(f.Rel))
+	info, err := os.Stat(full)
+	if err != nil {
+		t.Fatalf("stat: %v", err)
+	}
+	if os.PathSeparator == '/' && info.Mode().Perm()&0o111 == 0 {
+		t.Fatalf("expected executable mode for %s, got %o", f.Rel, info.Mode().Perm())
+	}
+}
+
 // _ keeps io/fs referenced for future helpers without a per-test import dance.
 var _ = fs.WalkDir

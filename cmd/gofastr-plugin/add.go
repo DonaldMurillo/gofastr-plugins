@@ -167,7 +167,7 @@ func printApplied(name string, plan *eject.Plan, p registry.Plugin, o eject.Opti
 	fmt.Printf("ejected %s  →  %s  (%d created, %d updated, %d unchanged)\n",
 		name, plan.Dir, created, updated, unchanged)
 
-	g := guidanceFor(name, pkgDir, destImport, cliVer, p.Docs)
+	g := guidanceFor(name, pkgDir, plan.Dir, destImport, cliVer, p.Docs)
 	fmt.Println("  mount:")
 	for _, line := range strings.Split(g.snippet, "\n") {
 		if line == "" {
