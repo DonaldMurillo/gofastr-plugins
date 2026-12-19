@@ -12,6 +12,7 @@ import (
 	"testing/fstest"
 
 	"github.com/DonaldMurillo/gofastr/core-ui/compute"
+	"github.com/DonaldMurillo/gofastr/core-ui/registry"
 	"github.com/DonaldMurillo/gofastr/core-ui/widget"
 )
 
@@ -19,9 +20,17 @@ func TestInitRequiresModelsAndRuntime(t *testing.T) {
 	if err := New().Init(nil); err == nil || !strings.Contains(err.Error(), "WithModels") {
 		t.Fatalf("expected WithModels error, got %v", err)
 	}
+	var nilModels fstest.MapFS
+	if err := New(WithModels(nilModels)).Init(nil); err == nil || !strings.Contains(err.Error(), "WithModels") {
+		t.Fatalf("expected typed-nil WithModels error, got %v", err)
+	}
 	models := fstest.MapFS{"whisper-tiny.en/config.json": {Data: []byte(`{}`)}}
 	if err := New(WithModels(models)).Init(nil); err == nil || !strings.Contains(err.Error(), "WithRuntime") {
 		t.Fatalf("expected WithRuntime error, got %v", err)
+	}
+	var nilRuntime fstest.MapFS
+	if err := New(WithModels(models), WithRuntime(nilRuntime)).Init(nil); err == nil || !strings.Contains(err.Error(), "WithRuntime") {
+		t.Fatalf("expected typed-nil WithRuntime error, got %v", err)
 	}
 	runtime := fstest.MapFS{"transformers.web.min.js": {Data: []byte("export const env = {};")}}
 	if err := New(WithModels(models), WithRuntime(runtime), WithModel("../escape")).Init(nil); err == nil || !strings.Contains(err.Error(), "invalid model") {
@@ -61,7 +70,7 @@ func TestInitRegistersComputeWorkerFSAndDataBlock(t *testing.T) {
 		WithModels(modelsFS),
 		WithModel("whisper-base"),
 		WithLanguage("es"),
-		withFSNames(rtName, mdName),
+		WithFSNames(rtName, mdName),
 	)
 	if err := p.Init(nil); err != nil {
 		t.Fatalf("Init: %v", err)
@@ -104,7 +113,7 @@ func TestInitRegistersComputeWorkerFSAndDataBlock(t *testing.T) {
 		t.Fatalf("model config status=%d body=%q", recModel.Code, recModel.Body.String())
 	}
 
-	// Verify #gofastr-dictate JSON payload.
+	// Verify #gofastr-dictate JSON payload AND actual registry.DataBlocksHTML registration.
 	raw, err := p.DataBlockJSON()
 	if err != nil {
 		t.Fatalf("DataBlockJSON: %v", err)
@@ -119,6 +128,10 @@ func TestInitRegistersComputeWorkerFSAndDataBlock(t *testing.T) {
 	if got.Config.RuntimeBase != "/__gofastr/compute/"+rtName+"/" ||
 		got.Config.ModelsBase != "/__gofastr/compute/"+mdName+"/" {
 		t.Fatalf("unexpected bases: %+v", got.Config)
+	}
+	blocksHTML := string(registry.DataBlocksHTML())
+	if !strings.Contains(blocksHTML, `id="gofastr-dictate"`) || !strings.Contains(blocksHTML, `"model":"whisper-base"`) {
+		t.Fatalf("registry.DataBlocksHTML missing gofastr-dictate block: %s", blocksHTML)
 	}
 }
 
@@ -146,7 +159,7 @@ func TestInitConfinesDirFSSymlinks(t *testing.T) {
 	p := New(
 		WithRuntime(os.DirFS(runtimeDir)),
 		WithModels(os.DirFS(modelsDir)),
-		withFSNames("speech-confine-rt", "speech-confine-md"),
+		WithFSNames("speech-confine-rt", "speech-confine-md"),
 	)
 	if err := p.Init(nil); err != nil {
 		t.Fatalf("Init: %v", err)

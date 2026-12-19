@@ -54,6 +54,7 @@ export const env = {
   backends: { onnx: { wasm: {} } },
 };
 let loads = 0;
+let running = false;
 export async function pipeline(task, model, opts) {
   loads++;
   if (opts && typeof opts.progress_callback === 'function') {
@@ -63,9 +64,18 @@ export async function pipeline(task, model, opts) {
   const res = await fetch(env.localModelPath + model + '/config.json');
   if (!res.ok) throw new Error('config fetch failed: ' + res.status);
   const cfg = await res.json();
-  return async (samples, callOpts) => ({
-    text: 'mock-whisper ' + cfg.tag + ' loads=' + loads + ' samples=' + samples.length + (callOpts && callOpts.language ? ' lang=' + callOpts.language : ''),
-  });
+  return async (samples, callOpts) => {
+    if (running) throw new Error('Session already started');
+    running = true;
+    try {
+      await new Promise((r) => setTimeout(r, 30));
+      return {
+        text: 'mock-whisper ' + cfg.tag + ' loads=' + loads + ' samples=' + samples.length + (callOpts && callOpts.language ? ' lang=' + callOpts.language : ''),
+      };
+    } finally {
+      running = false;
+    }
+  };
 }
 `
 
@@ -98,7 +108,7 @@ func startSpeechDemoServer(t *testing.T, p *Plugin) *httptest.Server {
 		t.Fatalf("Init: %v", err)
 	}
 	coreApp := coreapp.NewApp("SpeechPluginTest")
-	coreApp.RegisterScreen(coreapp.NewScreen("/", demoScreen{body: p.renderDemo}).WithTitle("Speech Demo"), nil)
+	coreApp.RegisterScreen(coreapp.NewScreen("/", p.DemoScreen()).WithTitle("Speech Demo"), nil)
 
 	host := uihost.New(coreApp)
 	r := router.New()
@@ -122,7 +132,7 @@ func TestSpeechPluginDemoE2E(t *testing.T) {
 	p := New(
 		WithModels(modelsFS),
 		withWorkerOverride("speech-whisper-stub", []byte(stubSpeechWorkerJS)),
-		withFSNames("speech-demo-rt", "speech-demo-md"),
+		WithFSNames("speech-demo-rt", "speech-demo-md"),
 	)
 	srv := startSpeechDemoServer(t, p)
 
@@ -180,9 +190,11 @@ func TestSpeechPluginDemoE2E(t *testing.T) {
 
 // TestWhisperWorkerContractE2E exercises the real speech/assets/whisper-worker.js
 // and WithDemoPage() on a real framework.App with a lightweight mock
-// transformers.web.min.js module — verifying path validation, concurrent
-// pipeline init deduplication, and end-to-end dictation in CI without large
-// ONNX weights.
+// transformers.web.min.js module — verifying path validation (runtimeBase,
+// modelsBase, model), failed-init eviction without chain poisoning, concurrent
+// pipeline init dedup + inference serialization (no ONNX "Session already
+// started"), session-cookie preservation on WithDemoPage(), and end-to-end
+// dictation in CI without large ONNX weights.
 func TestWhisperWorkerContractE2E(t *testing.T) {
 	if testing.Short() {
 		t.Skip("skipping browser E2E under -short")
@@ -207,21 +219,19 @@ func TestWhisperWorkerContractE2E(t *testing.T) {
 		WithModel("whisper-base"),
 		WithLanguage("es"),
 		WithDemoPage(),
-		withFSNames("speech-contract-rt", "speech-contract-md"),
+		WithFSNames("speech-contract-rt", "speech-contract-md"),
 	)
 	app.RegisterPlugin(p)
 	if err := app.InitPlugins(); err != nil {
 		t.Fatalf("InitPlugins: %v", err)
 	}
-	// Mount a UIHost on the app router for runtime & compute asset serving,
-	// matching a real GoFastr app that uses WithDemoPage().
 	uiApp := coreapp.NewApp("SpeechContractHost")
 	uihost.New(uiApp).Mount(app.Router())
 
 	srv := httptest.NewServer(app.Router())
 	t.Cleanup(srv.Close)
 
-	// Verify WithDemoPage serves a full UIHost HTML document without clobbering Permissions-Policy.
+	// Verify WithDemoPage preserves Permissions-Policy and NEVER mints/clobbers __gofastr_session.
 	resp, err := http.Get(srv.URL + DemoURL)
 	if err != nil {
 		t.Fatalf("GET %s: %v", DemoURL, err)
@@ -232,6 +242,9 @@ func TestWhisperWorkerContractE2E(t *testing.T) {
 	}
 	if pp := resp.Header.Get("Permissions-Policy"); !strings.Contains(pp, "microphone=(self)") {
 		t.Fatalf("Permissions-Policy=%q want microphone=(self)", pp)
+	}
+	if sc := resp.Header.Get("Set-Cookie"); sc != "" {
+		t.Fatalf("WithDemoPage emitted Set-Cookie=%q, must not overwrite host session cookie", sc)
 	}
 
 	ctx, cancel := newChromeContext(t)
@@ -245,7 +258,7 @@ func TestWhisperWorkerContractE2E(t *testing.T) {
   const c = window.__gofastr.compute;
   const cfg = JSON.parse(document.getElementById('gofastr-dictate').textContent);
 
-  // 1) Reject untrusted runtimeBase / traversal model names.
+  // 1) Reject untrusted runtimeBase, modelsBase, dot-segment base, and traversal model names.
   let badRuntimeErr = '';
   try {
     await c.task(cfg.worker, 'transcribe', {
@@ -254,6 +267,15 @@ func TestWhisperWorkerContractE2E(t *testing.T) {
       config: { runtimeBase: 'https://evil.example/', modelsBase: cfg.config.modelsBase },
     });
   } catch (e) { badRuntimeErr = e.message; }
+
+  let badModelsErr = '';
+  try {
+    await c.task(cfg.worker, 'transcribe', {
+      audio: new Float32Array([0.1, 0.2]).buffer,
+      model: 'whisper-base',
+      config: { runtimeBase: cfg.config.runtimeBase, modelsBase: '/__gofastr/compute/.' },
+    });
+  } catch (e) { badModelsErr = e.message; }
 
   let badModelErr = '';
   try {
@@ -264,7 +286,18 @@ func TestWhisperWorkerContractE2E(t *testing.T) {
     });
   } catch (e) { badModelErr = e.message; }
 
-  // 2) Concurrent calls for the same pipeline share one initialization (loads === 1).
+  // 2) Failed pipeline load (404 model) evicts cleanly and does NOT poison pipelineInitChain.
+  let missingModelErr = '';
+  try {
+    await c.task(cfg.worker, 'transcribe', {
+      audio: new Float32Array([0.1, 0.2]).buffer,
+      model: 'does-not-exist',
+      config: cfg.config,
+    });
+  } catch (e) { missingModelErr = e.message; }
+
+  // 3) Concurrent calls for the same pipeline share one init AND serialize inference
+  //    (mockTransformersJS throws "Session already started" if two runs overlap).
   const a1 = new Float32Array([0.1, 0.2, 0.3]);
   const a2 = new Float32Array([0.4, 0.5, 0.6]);
   const [r1, r2] = await Promise.all([
@@ -272,7 +305,7 @@ func TestWhisperWorkerContractE2E(t *testing.T) {
     c.task(cfg.worker, 'transcribe', { audio: a2.buffer, model: 'whisper-base', language: 'es', config: cfg.config }, { transfer: [a2.buffer] }),
   ]);
 
-  // 3) Full demo page mic click works end-to-end through the real worker.
+  // 4) Full demo page mic click works end-to-end through the real worker.
   const field = document.getElementById('speech-notes');
   const btn = document.querySelector('[data-cui-dictate-trigger="speech-notes"]');
   btn.click();
@@ -283,7 +316,9 @@ func TestWhisperWorkerContractE2E(t *testing.T) {
   }
   return JSON.stringify({
     badRuntimeErr,
+    badModelsErr,
     badModelErr,
+    missingModelErr,
     r1: r1.text,
     r2: r2.text,
     demoVal: field.value,
@@ -299,12 +334,14 @@ func TestWhisperWorkerContractE2E(t *testing.T) {
 		t.Fatalf("chromedp eval: %v", err)
 	}
 	var got struct {
-		BadRuntimeErr string `json:"badRuntimeErr"`
-		BadModelErr   string `json:"badModelErr"`
-		R1            string `json:"r1"`
-		R2            string `json:"r2"`
-		DemoVal       string `json:"demoVal"`
-		DemoState     string `json:"demoState"`
+		BadRuntimeErr   string `json:"badRuntimeErr"`
+		BadModelsErr    string `json:"badModelsErr"`
+		BadModelErr     string `json:"badModelErr"`
+		MissingModelErr string `json:"missingModelErr"`
+		R1              string `json:"r1"`
+		R2              string `json:"r2"`
+		DemoVal         string `json:"demoVal"`
+		DemoState       string `json:"demoState"`
 	}
 	if err := json.Unmarshal([]byte(raw), &got); err != nil {
 		t.Fatalf("result JSON %q: %v", raw, err)
@@ -312,13 +349,21 @@ func TestWhisperWorkerContractE2E(t *testing.T) {
 	if !strings.Contains(got.BadRuntimeErr, "invalid config.runtimeBase") {
 		t.Fatalf("badRuntimeErr=%q", got.BadRuntimeErr)
 	}
+	if !strings.Contains(got.BadModelsErr, "invalid config.modelsBase") {
+		t.Fatalf("badModelsErr=%q", got.BadModelsErr)
+	}
 	if !strings.Contains(got.BadModelErr, "invalid model name") {
 		t.Fatalf("badModelErr=%q", got.BadModelErr)
 	}
-	if !strings.Contains(got.R1, "loads=1") || !strings.Contains(got.R2, "loads=1") || !strings.Contains(got.R1, "lang=es") {
-		t.Fatalf("concurrent dedup failed: r1=%q r2=%q", got.R1, got.R2)
+	if !strings.Contains(got.MissingModelErr, "404") {
+		t.Fatalf("missingModelErr=%q", got.MissingModelErr)
 	}
-	if got.DemoState != "idle" || !strings.Contains(got.DemoVal, "mock-whisper real-worker loads=1") {
+	// loads=2 because the first missing-model call incremented loads=1 before failing and evicting,
+	// and the two concurrent valid calls shared a single second init (loads=2).
+	if !strings.Contains(got.R1, "loads=2") || !strings.Contains(got.R2, "loads=2") || !strings.Contains(got.R1, "lang=es") {
+		t.Fatalf("concurrent dedup/serialization failed: r1=%q r2=%q", got.R1, got.R2)
+	}
+	if got.DemoState != "idle" || !strings.Contains(got.DemoVal, "mock-whisper real-worker loads=2") {
 		t.Fatalf("demo dictation failed: state=%q val=%q", got.DemoState, got.DemoVal)
 	}
 }
@@ -343,7 +388,7 @@ func TestRealWhisperWASMTranscriptionE2E(t *testing.T) {
 	p := New(
 		WithRuntime(os.DirFS(runtimeDir)),
 		WithModels(os.DirFS(modelDir)),
-		withFSNames("speech-real-rt", "speech-real-md"),
+		WithFSNames("speech-real-rt", "speech-real-md"),
 	)
 	srv := startSpeechDemoServer(t, p)
 

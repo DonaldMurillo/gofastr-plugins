@@ -16,12 +16,16 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"net/http"
+	"reflect"
 	"sync"
 	"sync/atomic"
 
 	coreapp "github.com/DonaldMurillo/gofastr/core-ui/app"
+	"github.com/DonaldMurillo/gofastr/core-ui/component"
 	"github.com/DonaldMurillo/gofastr/core-ui/compute"
 	"github.com/DonaldMurillo/gofastr/core-ui/registry"
+	"github.com/DonaldMurillo/gofastr/core/render"
 	"github.com/DonaldMurillo/gofastr/framework"
 	"github.com/DonaldMurillo/gofastr/framework/pluginhost"
 	"github.com/DonaldMurillo/gofastr/framework/uihost"
@@ -127,8 +131,24 @@ func WithCapabilities(caps ...string) Option {
 	return func(p *Plugin) { p.capabilities = append([]string{}, caps...) }
 }
 
-// WithDemoPage registers a self-contained dictation demo page at [DemoURL]
-// using GoFastr's standard UIHost and UI fields (zero bespoke CSS).
+// WithFSNames overrides the core-ui/compute filesystem registration names
+// (defaulting to [RuntimeFSName] and [ModelsFSName]). Useful when a process or
+// test suite mounts multiple independent speech plugin instances.
+func WithFSNames(runtimeName, modelsName string) Option {
+	return func(p *Plugin) {
+		if runtimeName != "" {
+			p.runtimeFSName = runtimeName
+		}
+		if modelsName != "" {
+			p.modelsFSName = modelsName
+		}
+	}
+}
+
+// WithDemoPage registers a dictation demo page at [DemoURL] using GoFastr's
+// standard UI fields (zero bespoke CSS). The page renders without minting or
+// overwriting the host app's session cookie, and expects the app's uihost to
+// serve /__gofastr/* runtime and compute assets.
 func WithDemoPage() Option {
 	return func(p *Plugin) { p.withDemoPage = true }
 }
@@ -140,20 +160,6 @@ func withWorkerOverride(name string, src []byte) Option {
 		if name != "" && len(src) > 0 {
 			p.workerName = name
 			p.workerJS = append([]byte(nil), src...)
-		}
-	}
-}
-
-// withFSNames lets tests isolate compute.RegisterFS registrations without
-// wrapping os.DirFS in a custom fs.FS (preserving core-ui/compute's os.Root
-// kernel confinement).
-func withFSNames(runtimeName, modelsName string) Option {
-	return func(p *Plugin) {
-		if runtimeName != "" {
-			p.runtimeFSName = runtimeName
-		}
-		if modelsName != "" {
-			p.modelsFSName = modelsName
 		}
 	}
 }
@@ -187,6 +193,12 @@ func (p *Plugin) Capabilities() []string {
 	return append([]string{}, p.capabilities...)
 }
 
+// DemoScreen returns the demo UI as a [component.Component] so apps with their
+// own [uihost.UIHost] can register it directly as a screen.
+func (p *Plugin) DemoScreen() component.Component {
+	return demoScreen{body: p.renderDemo}
+}
+
 // Manifest describes this plugin's worker entry, CSP, capabilities, and host
 // requirements (including permissions-policy:microphone).
 func (p *Plugin) Manifest() pluginhost.Manifest {
@@ -215,6 +227,17 @@ func (p *Plugin) DataBlockJSON() ([]byte, error) {
 	return json.Marshal(blk)
 }
 
+func isNilFS(fsys fs.FS) bool {
+	if fsys == nil {
+		return true
+	}
+	switch v := reflect.ValueOf(fsys); v.Kind() {
+	case reflect.Chan, reflect.Func, reflect.Interface, reflect.Map, reflect.Pointer, reflect.Slice, reflect.UnsafePointer:
+		return v.IsNil()
+	}
+	return false
+}
+
 func validModelName(name string) bool {
 	if name == "" || name == "." || name == ".." {
 		return false
@@ -231,16 +254,19 @@ func validModelName(name string) bool {
 // Init implements [framework.Plugin]. It registers the Whisper ES module
 // worker and raw asset filesystems directly with core-ui/compute (preserving
 // os.Root kernel confinement for os.DirFS trees), publishes the
-// #gofastr-dictate data block, and optionally mounts the UIHost demo page.
+// #gofastr-dictate data block, and optionally mounts the demo page.
 func (p *Plugin) Init(app *framework.App) error {
-	if p.models == nil {
+	if isNilFS(p.models) {
 		return errors.New("speech: WithModels(fs.FS) is required")
 	}
-	if p.runtime == nil && p.workerName == WorkerName {
+	if isNilFS(p.runtime) && p.workerName == WorkerName {
 		return errors.New("speech: WithRuntime(fs.FS) is required for the Whisper worker")
 	}
 	if !validModelName(p.model) {
 		return fmt.Errorf("speech: invalid model name %q", p.model)
+	}
+	if !compute.ValidName(p.runtimeFSName) || !compute.ValidName(p.modelsFSName) {
+		return fmt.Errorf("speech: invalid compute FS names (%q, %q)", p.runtimeFSName, p.modelsFSName)
 	}
 
 	raw, err := p.DataBlockJSON()
@@ -252,7 +278,7 @@ func (p *Plugin) Init(app *framework.App) error {
 		Module:  true,
 		Timeout: compute.NoTimeout,
 	})
-	if p.runtime != nil {
+	if !isNilFS(p.runtime) {
 		compute.RegisterFS(p.runtimeFSName, p.runtime)
 	}
 	compute.RegisterFS(p.modelsFSName, p.models)
@@ -270,9 +296,19 @@ func (p *Plugin) Init(app *framework.App) error {
 
 	if p.withDemoPage && app != nil && app.Router() != nil {
 		demoApp := coreapp.NewApp("Speech Dictation Demo")
-		demoApp.RegisterScreen(coreapp.NewScreen(DemoURL, demoScreen{body: p.renderDemo}).WithTitle("Speech Dictation Demo"), nil)
+		demoApp.RegisterScreen(coreapp.NewScreen(DemoURL, p.DemoScreen()).WithTitle("Speech Dictation Demo"), nil)
 		demoHost := uihost.New(demoApp)
-		app.Router().Get(DemoURL, demoHost.PageHandler(DemoURL))
+		app.Router().Get(DemoURL, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			doc, err := demoHost.RenderStaticPage(r.Context(), DemoURL)
+			if err != nil {
+				http.Error(w, "speech demo render failed", http.StatusInternalServerError)
+				return
+			}
+			// Keep strict CSP (no unsafe-inline) while permitting same-origin gallery framing.
+			w.Header().Set("Content-Security-Policy",
+				"default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; worker-src 'self'; connect-src 'self'; frame-ancestors 'self'; base-uri 'self'")
+			render.RespondHTML(w, render.HTML(doc))
+		}))
 	}
 	return nil
 }

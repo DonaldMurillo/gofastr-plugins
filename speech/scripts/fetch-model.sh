@@ -23,6 +23,12 @@ case "$MODEL" in
 esac
 
 if [ -n "${HF_REV:-}" ]; then
+  case "$HF_REV" in
+    *".."*|*[!A-Za-z0-9._/-]*)
+      echo "error: invalid HF_REV '${HF_REV}'" >&2
+      exit 1
+      ;;
+  esac
   REV="$HF_REV"
 elif [ "$MODEL" = "whisper-tiny.en" ]; then
   REV="$PINNED_TINY_EN_REV"
@@ -69,28 +75,38 @@ expected_tiny_en_sha() {
   esac
 }
 
-mkdir -p "${DEST}/onnx"
+TMP_DIR="$(mktemp -d)"
+trap 'rm -rf "$TMP_DIR"' EXIT INT TERM
+STAGE="${TMP_DIR}/${MODEL}"
+mkdir -p "${STAGE}/onnx"
 
-for f in \
-  added_tokens.json \
-  config.json \
-  generation_config.json \
-  merges.txt \
-  normalizer.json \
-  preprocessor_config.json \
-  special_tokens_map.json \
-  tokenizer.json \
-  tokenizer_config.json \
-  vocab.json \
-  onnx/encoder_model_quantized.onnx \
+FILES="
+  added_tokens.json
+  config.json
+  generation_config.json
+  merges.txt
+  normalizer.json
+  preprocessor_config.json
+  special_tokens_map.json
+  tokenizer.json
+  tokenizer_config.json
+  vocab.json
+  onnx/encoder_model_quantized.onnx
   onnx/decoder_model_merged_quantized.onnx
-do
+"
+
+for f in $FILES; do
   echo "Downloading ${HF_REPO}@${REV}/${f}..."
-  curl -fsSL "${BASE_URL}/${f}" -o "${DEST}/${f}"
+  curl -fsSL "${BASE_URL}/${f}" -o "${STAGE}/${f}"
   if [ "$MODEL" = "whisper-tiny.en" ] && [ "$REV" = "$PINNED_TINY_EN_REV" ]; then
-    verify_sha256 "${DEST}/${f}" "$(expected_tiny_en_sha "$f")"
+    verify_sha256 "${STAGE}/${f}" "$(expected_tiny_en_sha "$f")"
   fi
 done
 
-echo "Model written to ${DEST}:"
+mkdir -p "${DEST}/onnx"
+for f in $FILES; do
+  cp "${STAGE}/${f}" "${DEST}/${f}"
+done
+
+echo "Model verified and written to ${DEST}:"
 ls -lh "${DEST}" "${DEST}/onnx"
