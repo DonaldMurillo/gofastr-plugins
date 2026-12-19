@@ -3,9 +3,11 @@ package speech
 import (
 	"context"
 	"encoding/json"
+	"net/http"
 	"net/http/httptest"
 	"os"
 	"strings"
+	"sync"
 	"testing"
 	"testing/fstest"
 	"time"
@@ -14,20 +16,11 @@ import (
 	"github.com/chromedp/chromedp"
 
 	coreapp "github.com/DonaldMurillo/gofastr/core-ui/app"
-	"github.com/DonaldMurillo/gofastr/core-ui/component"
 	"github.com/DonaldMurillo/gofastr/core/middleware"
-	"github.com/DonaldMurillo/gofastr/core/render"
 	"github.com/DonaldMurillo/gofastr/core/router"
+	"github.com/DonaldMurillo/gofastr/framework"
 	"github.com/DonaldMurillo/gofastr/framework/uihost"
 )
-
-type demoScreen struct {
-	body func() render.HTML
-}
-
-func (s demoScreen) Render() render.HTML { return s.body() }
-
-var _ component.Component = demoScreen{}
 
 const stubSpeechWorkerJS = `
 self.onmessage = async (event) => {
@@ -50,6 +43,31 @@ self.onmessage = async (event) => {
   }
   self.postMessage({ id, ok: true, result: { text: 'hello from ' + meta.tag } });
 };`
+
+const mockTransformersJS = `
+export const env = {
+  allowRemoteModels: true,
+  allowLocalModels: false,
+  useBrowserCache: true,
+  useWasmCache: true,
+  localModelPath: '',
+  backends: { onnx: { wasm: {} } },
+};
+let loads = 0;
+export async function pipeline(task, model, opts) {
+  loads++;
+  if (opts && typeof opts.progress_callback === 'function') {
+    opts.progress_callback({ status: 'download', file: 'config.json', progress: 50 });
+  }
+  await new Promise((r) => setTimeout(r, 40));
+  const res = await fetch(env.localModelPath + model + '/config.json');
+  if (!res.ok) throw new Error('config fetch failed: ' + res.status);
+  const cfg = await res.json();
+  return async (samples, callOpts) => ({
+    text: 'mock-whisper ' + cfg.tag + ' loads=' + loads + ' samples=' + samples.length + (callOpts && callOpts.language ? ' lang=' + callOpts.language : ''),
+  });
+}
+`
 
 func newChromeContext(t *testing.T, extraFlags ...chromedp.ExecAllocatorOption) (context.Context, context.CancelFunc) {
 	t.Helper()
@@ -104,6 +122,7 @@ func TestSpeechPluginDemoE2E(t *testing.T) {
 	p := New(
 		WithModels(modelsFS),
 		withWorkerOverride("speech-whisper-stub", []byte(stubSpeechWorkerJS)),
+		withFSNames("speech-demo-rt", "speech-demo-md"),
 	)
 	srv := startSpeechDemoServer(t, p)
 
@@ -159,6 +178,151 @@ func TestSpeechPluginDemoE2E(t *testing.T) {
 	}
 }
 
+// TestWhisperWorkerContractE2E exercises the real speech/assets/whisper-worker.js
+// and WithDemoPage() on a real framework.App with a lightweight mock
+// transformers.web.min.js module — verifying path validation, concurrent
+// pipeline init deduplication, and end-to-end dictation in CI without large
+// ONNX weights.
+func TestWhisperWorkerContractE2E(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping browser E2E under -short")
+	}
+
+	runtimeFS := fstest.MapFS{
+		"transformers.web.min.js": {Data: []byte(mockTransformersJS)},
+	}
+	modelsFS := fstest.MapFS{
+		"whisper-base/config.json": {Data: []byte(`{"tag":"real-worker"}`)},
+	}
+
+	app := framework.NewApp(
+		framework.WithConfig(framework.AppConfig{Name: "SpeechContractTest"}),
+		framework.WithSecurityHeaders(middleware.SecurityHeadersConfig{
+			PermissionsPolicy: "geolocation=(), microphone=(self), camera=()",
+		}),
+	)
+	p := New(
+		WithRuntime(runtimeFS),
+		WithModels(modelsFS),
+		WithModel("whisper-base"),
+		WithLanguage("es"),
+		WithDemoPage(),
+		withFSNames("speech-contract-rt", "speech-contract-md"),
+	)
+	app.RegisterPlugin(p)
+	if err := app.InitPlugins(); err != nil {
+		t.Fatalf("InitPlugins: %v", err)
+	}
+	// Mount a UIHost on the app router for runtime & compute asset serving,
+	// matching a real GoFastr app that uses WithDemoPage().
+	uiApp := coreapp.NewApp("SpeechContractHost")
+	uihost.New(uiApp).Mount(app.Router())
+
+	srv := httptest.NewServer(app.Router())
+	t.Cleanup(srv.Close)
+
+	// Verify WithDemoPage serves a full UIHost HTML document without clobbering Permissions-Policy.
+	resp, err := http.Get(srv.URL + DemoURL)
+	if err != nil {
+		t.Fatalf("GET %s: %v", DemoURL, err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("GET %s status=%d", DemoURL, resp.StatusCode)
+	}
+	if pp := resp.Header.Get("Permissions-Policy"); !strings.Contains(pp, "microphone=(self)") {
+		t.Fatalf("Permissions-Policy=%q want microphone=(self)", pp)
+	}
+
+	ctx, cancel := newChromeContext(t)
+	defer cancel()
+
+	if err := chromedp.Do(ctx,
+		chromedp.Navigate(srv.URL+DemoURL),
+		chromedp.Poll[chromedp.Void](`window.__gofastr && window.__gofastr.loadedModules && window.__gofastr.loadedModules.dictate`),
+		chromedp.Evaluate[chromedp.Void](`window.__speechContract = 'pending'; (async () => {
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  const c = window.__gofastr.compute;
+  const cfg = JSON.parse(document.getElementById('gofastr-dictate').textContent);
+
+  // 1) Reject untrusted runtimeBase / traversal model names.
+  let badRuntimeErr = '';
+  try {
+    await c.task(cfg.worker, 'transcribe', {
+      audio: new Float32Array([0.1, 0.2]).buffer,
+      model: 'whisper-base',
+      config: { runtimeBase: 'https://evil.example/', modelsBase: cfg.config.modelsBase },
+    });
+  } catch (e) { badRuntimeErr = e.message; }
+
+  let badModelErr = '';
+  try {
+    await c.task(cfg.worker, 'transcribe', {
+      audio: new Float32Array([0.1, 0.2]).buffer,
+      model: '../etc/passwd',
+      config: cfg.config,
+    });
+  } catch (e) { badModelErr = e.message; }
+
+  // 2) Concurrent calls for the same pipeline share one initialization (loads === 1).
+  const a1 = new Float32Array([0.1, 0.2, 0.3]);
+  const a2 = new Float32Array([0.4, 0.5, 0.6]);
+  const [r1, r2] = await Promise.all([
+    c.task(cfg.worker, 'transcribe', { audio: a1.buffer, model: 'whisper-base', language: 'es', config: cfg.config }, { transfer: [a1.buffer] }),
+    c.task(cfg.worker, 'transcribe', { audio: a2.buffer, model: 'whisper-base', language: 'es', config: cfg.config }, { transfer: [a2.buffer] }),
+  ]);
+
+  // 3) Full demo page mic click works end-to-end through the real worker.
+  const field = document.getElementById('speech-notes');
+  const btn = document.querySelector('[data-cui-dictate-trigger="speech-notes"]');
+  btn.click();
+  await sleep(250);
+  btn.click();
+  for (let i = 0; i < 60 && field.getAttribute('data-state') !== 'idle' && field.getAttribute('data-state') !== 'error'; i++) {
+    await sleep(50);
+  }
+  return JSON.stringify({
+    badRuntimeErr,
+    badModelErr,
+    r1: r1.text,
+    r2: r2.text,
+    demoVal: field.value,
+    demoState: field.getAttribute('data-state'),
+  });
+})().then((r) => { window.__speechContract = r; }, (e) => { window.__speechContract = 'ERROR:' + e.message; });`),
+		chromedp.Poll[chromedp.Void](`window.__speechContract !== 'pending'`),
+	); err != nil {
+		t.Fatalf("chromedp: %v", err)
+	}
+	raw, err := chromedp.Run(ctx, chromedp.Evaluate[string](`window.__speechContract`))
+	if err != nil {
+		t.Fatalf("chromedp eval: %v", err)
+	}
+	var got struct {
+		BadRuntimeErr string `json:"badRuntimeErr"`
+		BadModelErr   string `json:"badModelErr"`
+		R1            string `json:"r1"`
+		R2            string `json:"r2"`
+		DemoVal       string `json:"demoVal"`
+		DemoState     string `json:"demoState"`
+	}
+	if err := json.Unmarshal([]byte(raw), &got); err != nil {
+		t.Fatalf("result JSON %q: %v", raw, err)
+	}
+	if !strings.Contains(got.BadRuntimeErr, "invalid config.runtimeBase") {
+		t.Fatalf("badRuntimeErr=%q", got.BadRuntimeErr)
+	}
+	if !strings.Contains(got.BadModelErr, "invalid model name") {
+		t.Fatalf("badModelErr=%q", got.BadModelErr)
+	}
+	if !strings.Contains(got.R1, "loads=1") || !strings.Contains(got.R2, "loads=1") || !strings.Contains(got.R1, "lang=es") {
+		t.Fatalf("concurrent dedup failed: r1=%q r2=%q", got.R1, got.R2)
+	}
+	if got.DemoState != "idle" || !strings.Contains(got.DemoVal, "mock-whisper real-worker loads=1") {
+		t.Fatalf("demo dictation failed: state=%q val=%q", got.DemoState, got.DemoVal)
+	}
+}
+
 // TestRealWhisperWASMTranscriptionE2E runs real on-device Whisper WASM
 // inference in headless Chrome with zero external network requests.
 //
@@ -179,6 +343,7 @@ func TestRealWhisperWASMTranscriptionE2E(t *testing.T) {
 	p := New(
 		WithRuntime(os.DirFS(runtimeDir)),
 		WithModels(os.DirFS(modelDir)),
+		withFSNames("speech-real-rt", "speech-real-md"),
 	)
 	srv := startSpeechDemoServer(t, p)
 
@@ -187,13 +352,18 @@ func TestRealWhisperWASMTranscriptionE2E(t *testing.T) {
 	)
 	defer cancel()
 
-	var externalURLs []string
+	var (
+		extMu        sync.Mutex
+		externalURLs []string
+	)
 	if err := chromedp.Listen(ctx, func(ev any) {
 		if req, ok := ev.(*network.EventRequestWillBeSent); ok {
 			u := req.Request.URL
 			if strings.HasPrefix(u, "http://") || strings.HasPrefix(u, "https://") {
-				if !strings.HasPrefix(u, srv.URL) {
+				if u != srv.URL && !strings.HasPrefix(u, srv.URL+"/") {
+					extMu.Lock()
 					externalURLs = append(externalURLs, u)
+					extMu.Unlock()
 				}
 			}
 		}
@@ -232,8 +402,11 @@ func TestRealWhisperWASMTranscriptionE2E(t *testing.T) {
 	if err != nil {
 		t.Fatalf("chromedp eval: %v", err)
 	}
-	if len(externalURLs) > 0 {
-		t.Fatalf("unexpected external requests during offline Whisper run: %v", externalURLs)
+	extMu.Lock()
+	leaked := append([]string(nil), externalURLs...)
+	extMu.Unlock()
+	if len(leaked) > 0 {
+		t.Fatalf("unexpected external requests during offline Whisper run: %v", leaked)
 	}
 	var got struct {
 		Value string `json:"value"`

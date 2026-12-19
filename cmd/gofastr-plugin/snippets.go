@@ -57,6 +57,19 @@ func guidanceFor(name, pkgDir, destImport, ejectedFrom, docsPath string) guidanc
 	case "tour":
 		g.note = "Runs trusted in the host page (not sandboxed) so it can spotlight real DOM " +
 			"elements. Register tours server-side with tour.WithTour(id, steps)."
+	case "speech":
+		g.snippet = fmt.Sprintf(
+			"import (\n\t\"os\"\n\n\t%q\n)\n\n"+
+				"app.RegisterPlugin(%s.New(\n"+
+				"\t%s.WithRuntime(os.DirFS(\"./speech-runtime\")),\n"+
+				"\t%s.WithModels(os.DirFS(\"./speech-models\")),\n"+
+				"\t%s.WithDemoPage(),\n"+
+				"))",
+			destImport, pkgDir, pkgDir, pkgDir, pkgDir,
+		)
+		g.note = "Fetch the pinned Whisper runtime and model once via scripts/fetch-runtime.sh and " +
+			"scripts/fetch-model.sh, and allow microphone=(self) via framework.WithSecurityHeaders " +
+			"or middleware.SecurityHeaders."
 	}
 
 	if docsPath != "" {

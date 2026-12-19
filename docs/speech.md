@@ -54,6 +54,14 @@ GoFastr's `SecurityHeaders` middleware closes `microphone=()` by default. Open
 it for your own origin:
 
 ```go
+// For framework.NewApp:
+app := framework.NewApp(
+    framework.WithSecurityHeaders(middleware.SecurityHeadersConfig{
+        PermissionsPolicy: "geolocation=(), microphone=(self), camera=()",
+    }),
+)
+
+// Or when wrapping a standalone router:
 handler := middleware.SecurityHeaders(middleware.SecurityHeadersConfig{
     PermissionsPolicy: "geolocation=(), microphone=(self), camera=()",
 })(r)
