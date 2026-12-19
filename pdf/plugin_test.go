@@ -7,6 +7,8 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -213,6 +215,23 @@ func newChrome(t *testing.T) (context.Context, context.CancelFunc) {
 			chromedp.Flag("no-sandbox", true),
 			chromedp.Flag("disable-site-isolation-trials", true),
 			chromedp.Flag("disable-features", "IsolateOrigins,site-per-process"),
+			// Headless Chrome's default window is 756x413. At that height any
+			// demo page with a hero taller than ~400px pushes the mount fully
+			// below the fold, and pdf.js does not render an offscreen frame:
+			// its render task advances on requestAnimationFrame, which a frame
+			// that is never painted never gets. The frame still boots and the
+			// bridge still works, so the failure looks like a hang with an
+			// empty console — which cost two demo-page rewrites before the
+			// diagnostics dumped the geometry (#25). Emulate a real viewport.
+			chromedp.WindowSize(1280, 900),
+			chromedp.WSURLReadTimeout(90*time.Second),
+			// Same reason as example/smoke_test.go and posthog/e2e_test.go:
+			// chromedp waits 20s by default for Chrome to print its DevTools
+			// websocket URL, and a cold start on a loaded CI runner misses it.
+			// It surfaces as "chrome start (is Chrome installed?)", which reads
+			// like a missing dependency and is not — the workflow installs
+			// Chrome and runs `google-chrome --version` immediately before.
+			// A genuinely missing binary still fails fast.
 		)...,
 	)
 	ctx, cancelCtx := chromedp.NewContext(allocCtx)
@@ -281,7 +300,8 @@ func TestRenderInOpaqueFrame(t *testing.T) {
 		return { ready: !!f.__pdfRendered };
 	})()`, 25*time.Second)
 	if ready == nil {
-		t.Fatal("timed out waiting for iframe readiness; no error mirror either")
+		t.Fatalf("timed out waiting for iframe readiness; no error mirror either\npage state:\n%s\nconsole:\n%s",
+			frameDiagnostics(ctx), strings.Join(cap.snapshotMessages(), "\n"))
 	}
 	if e, ok := ready["error"].(string); ok && e != "" {
 		t.Fatalf("frame reported renderError before rendering: %s\nconsole messages:\n%s",
@@ -454,4 +474,130 @@ func (c *consoleCapture) snapshotExceptions() []string {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return append([]string(nil), c.except...)
+}
+
+// frameDiagnostics reads everything the page can say about why a render never
+// landed, for the failure message. The three chromedp waits in this package all
+// time out with the same silence — no console output, no error mirror — and
+// "timed out" alone cannot distinguish a frame that never mounted from one that
+// mounted and never painted. Whatever this returns goes straight into t.Fatalf,
+// so a CI-only failure arrives explained (see #25).
+func frameDiagnostics(ctx context.Context) string {
+	const expr = `(function () {
+		var out = { documentReady: document.readyState, iframes: document.querySelectorAll('iframe').length };
+		var f = document.querySelector('iframe');
+		if (!f) {
+			out.marker = !!document.querySelector('[data-fui-plugin]');
+			out.broker = typeof window.__gofastrPluginHost;
+			return out;
+		}
+		var r = f.getBoundingClientRect();
+		out.frame = {
+			// Mirrors the adapter sets; missing keys mean that stage never ran.
+			ready: f.__pdfReady ?? null,
+			rendered: f.__pdfRendered ?? null,
+			error: f.__pdfError ?? null,
+			pageCount: f.__pdfPageCount ?? null,
+			nonWhitePixels: f.__pdfNonWhitePixels ?? null,
+			pdfjsVersion: f.__pdfPdfjsVersion ?? null,
+			pluginReady: f.__pluginReady ?? null,
+			sandbox: f.getAttribute('sandbox'),
+			src: (f.getAttribute('src') || '').slice(0, 120),
+			// Geometry, because a frame with no box never gets to paint.
+			rect: { top: r.top, left: r.left, width: r.width, height: r.height },
+			inViewport: r.top < window.innerHeight && r.bottom > 0 && r.width > 0 && r.height > 0
+		};
+		out.viewport = { width: window.innerWidth, height: window.innerHeight, scrollY: window.scrollY };
+		out.hidden = document.hidden;
+		out.broker = typeof window.__gofastrPluginHost;
+		return out;
+	})()`
+	var raw interface{}
+	if err := chromedp.Run(ctx, chromedp.Evaluate(expr, &raw)); err != nil {
+		return fmt.Sprintf("(frame diagnostics unavailable: %v)", err)
+	}
+	b, err := json.MarshalIndent(raw, "", "  ")
+	if err != nil {
+		return fmt.Sprintf("(frame diagnostics unmarshalable: %v)", err)
+	}
+	return string(b)
+}
+
+// TestDemoPageStatesTheBundledLibraryVersions keeps the two version strings on
+// the demo page tied to what the bundle actually pins. mermaid's page shipped a
+// version twelve releases stale because nothing checks prose; both plugins that
+// name a library version now carry this guard, and so does this one.
+func TestDemoPageStatesTheBundledLibraryVersions(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join("js", "package.json"))
+	if err != nil {
+		t.Fatalf("read js/package.json: %v", err)
+	}
+	var pkg struct {
+		Dependencies    map[string]string `json:"dependencies"`
+		DevDependencies map[string]string `json:"devDependencies"`
+	}
+	if err := json.Unmarshal(raw, &pkg); err != nil {
+		t.Fatalf("parse js/package.json: %v", err)
+	}
+	pinned := func(name string) string {
+		if v := pkg.Dependencies[name]; v != "" {
+			return v
+		}
+		return pkg.DevDependencies[name]
+	}
+	for _, c := range []struct{ dep, constant, value string }{
+		{"pdfjs-dist", "PdfjsVersion", PdfjsVersion},
+		{"pdf-lib", "PdfLibVersion", PdfLibVersion},
+	} {
+		got := pinned(c.dep)
+		if got == "" {
+			t.Errorf("js/package.json declares no %s dependency", c.dep)
+			continue
+		}
+		if strings.ContainsAny(got, "^~*") {
+			t.Errorf("%s is pinned loosely (%q); the demo page cannot state a version the build does not guarantee", c.dep, got)
+			continue
+		}
+		if got != c.value {
+			t.Errorf("%s = %q but js/package.json pins %s at %q", c.constant, c.value, c.dep, got)
+		}
+	}
+}
+
+// TestDemoPageMountsInsideTheEditorCard guards the ORDER of the demo page's
+// format arguments, which no other test can see.
+//
+// demoPage has eight %s slots and two of them are version strings that come
+// before the mount in the document. Passing the mount one position early put
+// the iframe inside the fact-chip row, with the version text stranded around
+// it as loose prose. Everything still passed: the frame mounted, rendered and
+// redacted from there. Only a screenshot showed it, and screenshots are not
+// part of CI — so assert the shape the page is supposed to have.
+func TestDemoPageMountsInsideTheEditorCard(t *testing.T) {
+	_, p := newTestApp(t, WithDevGrantAll(), WithDemoPage())
+	body := string(p.renderDemo(httptest.NewRequest(http.MethodGet, DemoURL, nil)))
+
+	marker := strings.Index(body, "data-fui-plugin=")
+	if marker < 0 {
+		t.Fatal("demo page has no mount marker at all")
+	}
+	chrome := strings.Index(body, `class="editor-chrome"`)
+	if chrome < 0 {
+		t.Fatal(`demo page has no editor chrome; the mount is supposed to sit in a card with a title bar`)
+	}
+	if marker < chrome {
+		t.Errorf("the mount marker (offset %d) comes BEFORE the editor chrome (offset %d): "+
+			"the format arguments are out of order and the frame is rendering somewhere "+
+			"other than its card", marker, chrome)
+	}
+	// And specifically not in the fact chips, which is where it landed.
+	badges := strings.Index(body, `class="badges"`)
+	badgesEnd := strings.Index(body[badges:], "</p>")
+	if badges >= 0 && badgesEnd >= 0 && marker > badges && marker < badges+badgesEnd {
+		t.Error("the mount marker is inside the fact-chip row")
+	}
+	// The version text must survive as text, not be consumed by another slot.
+	if want := "pdf.js " + PdfjsVersion + " · pdf-lib " + PdfLibVersion; !strings.Contains(body, want) {
+		t.Errorf("demo page never states %q; a format argument is in the wrong position", want)
+	}
 }

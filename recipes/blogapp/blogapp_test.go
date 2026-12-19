@@ -15,17 +15,20 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/DonaldMurillo/gofastr/sqlite"
+	"database/sql"
+
+	_ "github.com/DonaldMurillo/gofastr/sqlite/stdlib"
 )
 
 // testApp boots the app against a fresh in-memory database and returns a server
 // plus the app handle so tests can reach the store directly.
 func testApp(t *testing.T) (*httptest.Server, *app) {
 	t.Helper()
-	db, err := sqlite.Open()
+	db, err := sql.Open("sqlite3", ":memory:")
 	if err != nil {
 		t.Fatalf("open db: %v", err)
 	}
+	db.SetMaxOpenConns(1) // pooled conns each get a private :memory: db
 	t.Cleanup(func() { db.Close() })
 
 	fw, a, err := newApp(db)
@@ -187,14 +190,57 @@ func TestDraftsAreInvisible(t *testing.T) {
 	}
 }
 
-// A dynamic route matches any slug-shaped path, so this asserts the middleware
-// that turns a miss into a real 404 is doing its job. A soft 404 (status 200
-// with a "not found" body) is the failure this guards against.
+// The 404-on-a-range-miss rule cuts both ways: a /page/N inside the range has
+// to stay a 200. The seed alone can never prove that — 4 posts at 4 per page is
+// one page — so this publishes enough to earn a second one, then walks the
+// boundary. Without it, "always 404" would pass the miss test above.
+func TestPaginationInRangeStaysOK(t *testing.T) {
+	srv, a := testApp(t)
+	c := client(t)
+
+	published, err := a.store.Published()
+	if err != nil {
+		t.Fatalf("published: %v", err)
+	}
+	// Two full pages plus one, so /page/2 is in range and /page/3 is not.
+	for i := len(published); i < postsPerPage+1; i++ {
+		p, err := a.store.Create(&Post{Title: fmt.Sprintf("Filler %d", i), Status: StatusPublished})
+		if err != nil {
+			t.Fatalf("create filler: %v", err)
+		}
+		if err := a.store.SetStatus(p.ID, StatusPublished); err != nil {
+			t.Fatalf("publish filler: %v", err)
+		}
+	}
+
+	for path, want := range map[string]int{
+		"/":       http.StatusOK,
+		"/page/2": http.StatusOK,
+		"/page/3": http.StatusNotFound,
+	} {
+		if status, _ := get(t, c, srv.URL+path); status != want {
+			t.Errorf("%s status = %d, want %d", path, status, want)
+		}
+	}
+}
+
+// A dynamic route matches any slug-shaped path, so this asserts each screen's
+// uihost.ScreenStatusCode is doing its job. A soft 404 (status 200 with a "not
+// found" body) is the failure this guards against.
+//
+// The four paths are four different mechanisms, which is the point of listing
+// them together: an unknown slug and an unknown tag are screen misses, /page/1
+// and /page/99 are range misses on a route that exists, /404 is a miss by
+// definition, and /nothing-here never matches a route at all so the host's own
+// WithNotFoundScreen answers it. All four must look identical to a crawler.
 func TestUnknownPathsGetHardNotFound(t *testing.T) {
 	srv, _ := testApp(t)
 	c := client(t)
 
-	for _, path := range []string{"/posts/no-such-post", "/tags/no-such-tag", "/page/99", "/nothing-here"} {
+	for _, path := range []string{
+		"/posts/no-such-post", "/tags/no-such-tag",
+		"/page/1", "/page/99", "/404", "/nothing-here",
+	} {
 		t.Run(path, func(t *testing.T) {
 			status, body := get(t, c, srv.URL+path)
 			if status != http.StatusNotFound {
@@ -403,6 +449,15 @@ func TestCreateEditPublishDelete(t *testing.T) {
 	}
 	if _, feed := get(t, c, srv.URL+"/feed.xml"); !strings.Contains(feed, "A test post") {
 		t.Error("the published post is not in the feed")
+	}
+
+	// Unpublish takes it back off the public site.
+	_, _ = post(t, c, srv.URL+"/admin/posts/"+id+"/status", url.Values{"status": {StatusDraft}})
+	if unpublished, _ := a.store.ByID(id); unpublished.Published() {
+		t.Fatal("unpublish did not take")
+	}
+	if _, home := get(t, c, srv.URL+"/"); strings.Contains(home, "A test post") {
+		t.Error("the unpublished post is still on the homepage")
 	}
 
 	// Delete.
@@ -660,9 +715,10 @@ func TestFeedAndSitemap(t *testing.T) {
 }
 
 // Duplicate element ids break label/control association and fail axe's
-// duplicate-id rule. The trap here is ui.SiteHeader, which renders its Actions
-// slot twice (desktop bar + mobile drawer), so a form control with a fixed id
-// placed there appears twice in the DOM. Covers the admin pages too, since the
+// duplicate-id rule. The trap here is the generated siteheader package,
+// which renders its nav links twice (desktop bar plus phone menu), so a
+// form control with a fixed id among them would appear twice in the DOM;
+// its Actions slot renders once. Covers the admin pages too, since the
 // edit form is where most of the ids live.
 func TestNoDuplicateElementIDs(t *testing.T) {
 	srv, a := testApp(t)

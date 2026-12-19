@@ -78,7 +78,10 @@ message in both directions is one structured-clone object:
 - **Correlation.** `request` → `response` matched by `id`. `event` is
   fire-and-forget. Requests carry a 5 s timeout (`E_TIMEOUT`).
 - **Capability errors.** A plugin→host request whose capability was not granted
-  gets `error.code = "E_CAPABILITY_DENIED"` (HTTP 412 on the route side).
+  gets `error.code = "E_CAPABILITY_DENIED"`, and **HTTP 403** on the route side.
+  An earlier draft of this page said 412. The framework reconciled on 403,
+  which is what `pluginhost.WriteCapabilityDenied` has always written and
+  therefore what every plugin here returns.
 
 ### Method tables (v1)
 
@@ -116,6 +119,21 @@ checks would either always-fail or be bypassable. Source identity is the
 load-bearing check (GLM caught this in the pressure-test; see
 [`DECISIONS.md`](DECISIONS.md)).
 
+Measured, both engines, from genuine page script rather than a driver's
+injected context:
+
+| where | what it reports |
+|---|---|
+| `event.origin`, seen by the host, for a message from the frame | `"null"` |
+| `location.origin`, read **inside** the frame | the real URL, e.g. `http://localhost:8751` |
+
+Those are different values for different questions, and the second one is a
+trap. Code inside the frame that checks `location.origin` to work out whether
+it is sandboxed gets a normal-looking origin back and can conclude it is
+same-origin with the host. It is not: `localStorage`, `document.cookie` and
+`window.parent.document` all throw `SecurityError` in the same frame. The
+reliable in-frame test is that those throw, never what the origin string says.
+
 ## The capability model
 
 Capabilities **reuse** GoFastr's existing `resource:verb` auth-scope grammar —
@@ -128,7 +146,12 @@ uses. There is **no parallel capability registry** invented for plugins.
 | `document:write` | host accepts `docChanged` / `save` | read-only |
 | `upload:images` | `requestUpload` honored (image mime only) | paste-image disabled |
 | `theme:read` | receives `tokens` + `themeChanged` | default tokens |
-| `navigation:intercept` | _(deferred to Phase 1)_ | — |
+| `navigation:intercept` | _never built_ | — |
+
+`navigation:intercept` appears in the design notes as an example of the scope
+grammar, not as something a plugin can ask for. It does not exist in
+`framework/pluginhost`, no plugin here requests it, and nothing is waiting on
+it. It is listed only because the design docs mention the name.
 
 The gate is one line — [`pluginhost.Allow`](#the-platform-api):
 
@@ -183,17 +206,35 @@ from fetching its own JS/CSS. So for exactly the **framed first-party assets**,
 3. **CORP** `cross-origin` — so the opaque frame may fetch these public,
    secret-free static assets.
 
-The framed-asset CSP is fixed:
+The framed-asset CSP is fixed. This is the header a plugin frame actually
+serves, copied from a running server rather than from the source:
 
 ```
-default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline';
-frame-ancestors 'self'; base-uri 'self'
+sandbox allow-scripts; default-src 'self'; script-src 'self';
+style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:;
+connect-src 'none'; form-action 'none'; frame-ancestors 'self'; base-uri 'self'
 ```
 
+(`'self'` stands in for the host origin, which the header spells out in full.
+A plugin that declares `Manifest.CSP` gets its keywords appended to `script-src`
+and nothing else: sqlnotebook's frame reads `script-src 'self' 'wasm-unsafe-eval'`
+with every other directive byte-identical.)
+
+- `sandbox allow-scripts` as a **directive**, not just an iframe attribute. The
+  attribute only sandboxes the framed case; the directive also covers someone
+  navigating a victim straight to `editor.html`, which is served `text/html` and
+  would otherwise run as a first-class same-origin document.
 - `style-src 'unsafe-inline'` is required: ProseMirror sets inline style
   attributes and the theme bridge injects a `<style>:root{…}` token block.
 - `script-src` stays `'self'` — editor JS is an external same-origin script, so
   **script isolation holds**. No `'unsafe-inline'` for scripts.
+- `connect-src 'none'` — no fetch, XHR, or WebSocket. Data arrives over the
+  postMessage bridge and leaves the same way.
+- `form-action 'none'` closes the hole `connect-src` cannot see. A form submits
+  by **navigating**, so a frame granted `allow-forms` could have POSTed whatever
+  it had read to any origin it liked, straight around the fetch block. It costs
+  nothing here: plugin assets are static and have no form target of their own.
+  (gofastr v0.78.0.)
 - `frame-ancestors 'self'` permits the same-origin host page (and nothing else)
   to embed the frame; the frame's own opaque origin is irrelevant to
   `frame-ancestors`.
@@ -202,6 +243,78 @@ Host-page scripts (the broker / adapter) are **non-framed**: they are served
 plain, with no CORP/CSP relaxation. They are same-origin and CSP-clean (external
 `<script src>`, no inline JS). These gotchas are recorded in
 [`DECISIONS.md`](DECISIONS.md) "Phase 0 — DONE".
+
+## What the cage can and cannot host — measured
+
+Before designing a plugin, this is the list to read. Every line was measured on
+this repo's own harness, on both engines, under the verbatim `framedCSP` above —
+not inferred from a spec. The issue number is where the run and its output live.
+
+| capability | in the cage? | what actually happens |
+|---|---|---|
+| network of any kind | **no** | `connect-src 'none'`. Even `WebAssembly.instantiateStreaming` fails on it. |
+| a form that POSTs anywhere | **no** | `form-action 'none'`. A form navigates rather than fetches, so `connect-src` never saw it; this is the directive that does (gofastr v0.78.0) |
+| cookies, `localStorage`, parent DOM | **no** | `SecurityError`. Every plugin asserts all three on every run. |
+| camera / microphone | **no** | `getUserMedia` → `SecurityError: Invalid security origin` (#19) |
+| WebAssembly | **opt-in** | Refused by default; granted by `Manifest.CSP: ["'wasm-unsafe-eval'"]`, which the host must also pass to the AssetServer. sqlnotebook runs SQLite 3.49.1 this way, 28 ms chromium / 26 ms webkit (#21, gofastr#255) |
+| a Worker from a script URL | **chromium: no** | `new Worker("same-origin.js")` → `SecurityError` in chromium; webkit allows it. A blob Worker works in both. This is what rules out worker-based libraries, DuckDB among them (#21) |
+| string `eval`, `new Function` | **no** | `EvalError`, and deliberately never granted. The wasm tier does not change this: it was measured with the tier active |
+| a canvas, a worker-free renderer, a CRDT, a decoder, a SQL engine | **yes** | pdf, whiteboard, scanner, mermaid, sqlnotebook all ship |
+
+### The five that surprise people
+
+**`allow="camera"` does nothing on an opaque origin.** Not "needs configuration"
+— nothing. A same-origin frame gets the camera; `sandbox="allow-scripts"` is
+refused; adding `allow="camera *"` is still refused; only `allow-same-origin`
+works, and that is the flag this platform exists to avoid. So a plugin that
+needs a device gets it the way `scanner` does: the **host** captures and pushes
+pixels over the bridge, and the cage decodes. Capture outside, processing
+inside, exfiltration still impossible. (#19, and gofastr#273 upstream.)
+
+**A pure-JS engine is not automatically cage-safe.** The instinct that "no wasm
+means no problem" is wrong, and expensively so. AlaSQL is pure JavaScript and
+still cannot run a query in the cage, because it compiles queries with
+`new Function` — it needs full `'unsafe-eval'`, which is strictly worse than the
+narrow wasm tier it appeared to avoid. Check what a library does at **runtime**,
+not what it ships. (#21.)
+
+**`script-src 'self'` refuses the frame's own script.** An opaque origin's
+`'self'` matches nothing, so the framed CSP names the concrete origin instead.
+This is why `assets.go` interpolates the request origin rather than writing the
+obvious keyword — WebKit blocks the bundle outright otherwise.
+
+**The two engines disagree about Workers, and only one of them says so.**
+`new Worker("same-origin.js")` from inside the cage is a `SecurityError` on
+chromium and works fine on webkit. A blob Worker works on both. So a
+worker-based library can be built and tested happily in Safari and fail at mount
+in Chrome, with an error naming the `Worker` constructor rather than the
+isolation model. This is what ruled DuckDB out of `sqlnotebook`: its API is
+worker-based, so on chromium it cannot start in the cage at any size. The
+practical rule: a library needing a Worker from a script URL cannot be used
+here, one that accepts a blob Worker can if you rewrite its loading, and one
+needing no worker at all is the only kind that works unchanged. (#21.)
+
+**`requestAnimationFrame` does not fire in a frame that is never painted.** A
+mount below the fold, or in a headless window shorter than the page, simply does
+not render: the frame boots, the bridge answers, and the renderer never
+advances. pdf.js is driven by rAF and does nothing offscreen; the whiteboard
+shipped a latched rAF that left a joiner permanently blank. If a plugin renders
+on rAF, its tests need a real viewport, and a fallback timer is cheap insurance.
+(#25, #37.)
+
+### Throughput is per engine, not per plugin
+
+The one number people assume transfers and does not. Same machine, same adapter,
+same per-line work, streaming into a plugin frame:
+
+- **chromium**: 6,877 lines/s, host event-loop lag never past 3 ms
+- **webkit**: degrades from ~3,000 lines/s and cannot sustain 4,000 at all
+
+More than 2x apart on identical hardware. A rate measured on a developer laptop
+says nothing about a small VM, and the gap between those two machines is wider
+than the gap between a plugin's idle and flood rates. See
+[`logstream.md`](logstream.md) for the full table and the CI job that produced
+it.
 
 ## Theming across the boundary
 

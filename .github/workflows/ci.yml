@@ -5,6 +5,15 @@ on:
     branches: [main]
   pull_request:
   workflow_dispatch:
+    inputs:
+      load_profile_rate:
+        description: "logstream lines/s for the manual load profile job"
+        required: false
+        default: "6000"
+  schedule:
+    # Daily, for the gofastr-latest job below. Drift against the framework is
+    # something that happens while nobody is looking, so something has to look.
+    - cron: "17 6 * * *"
 
 permissions:
   contents: read
@@ -21,6 +30,120 @@ env:
 jobs:
   # The root module, built the way a consumer gets it: GoFastr resolved from the
   # proxy at the version go.mod pins, not from a sibling checkout.
+  # Build and test against the LATEST gofastr release, not the pinned one.
+  #
+  # go.mod pins a version deliberately: a cross-repo demo that floats breaks
+  # without anyone touching it, and the posthog plugin sat blocked on exactly
+  # that. But a pin nobody revisits is how this repo ended up two releases
+  # behind (v0.71.2 against v0.73.0) without a single failing build — the pin
+  # made drift invisible rather than impossible.
+  #
+  # This job makes drift visible. It is deliberately NOT on pull_request: a
+  # third party publishing a release should not turn someone's unrelated PR
+  # red. It runs on main, on a schedule, and on demand — which is enough for
+  # drift to be a red build rather than a discovery months later.
+  # Build and test against upstream gofastr MAIN, not a release.
+  #
+  # gofastr-latest below answers "does the newest RELEASE still work here". On
+  # a day when the pin already IS the newest release, that job proves nothing —
+  # which is most days. Meanwhile main runs dozens of commits ahead and every
+  # one of them is in the next tag.
+  #
+  # This job is the tripwire for that window. It is deliberately NOT on push or
+  # pull_request: upstream's main is not ours to keep green, and a third party's
+  # broken commit must never block a merge here. It runs on the daily schedule
+  # and on demand, where a red run means "the next tag will break us, go look"
+  # and blocks nobody.
+  gofastr-main:
+    name: go (upstream gofastr main)
+    runs-on: ubuntu-latest
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    env:
+      GOWORK: "off"
+      GOTOOLCHAIN: local
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Check out upstream main beside this repo
+        run: |
+          set -euo pipefail
+          git clone --depth 1 https://github.com/DonaldMurillo/gofastr.git ../gofastr-main
+          echo "upstream main: $(git -C ../gofastr-main rev-parse --short HEAD)"
+      - name: Point this module at it
+        run: |
+          set -euo pipefail
+          cp go.sum /tmp/go.sum.pinned
+          go mod edit -replace github.com/DonaldMurillo/gofastr=../gofastr-main
+          GOFLAGS=-mod=mod go mod tidy
+          # A replace that adds or drops THIRD-PARTY modules means the next tag
+          # changes this repo's dependency set, which is worth knowing before it
+          # lands rather than in the PR that bumps the pin.
+          #
+          # gofastr's own lines are excluded, and that exclusion is the whole
+          # point: a replace ALWAYS drops the replaced module's hashes, so
+          # comparing raw go.sum warned on every single run. A warning that
+          # cannot not fire is noise, and noise is how a real one gets ignored.
+          mods() { grep -v '^github.com/DonaldMurillo/gofastr ' "$1" | awk '{print $1, $2}' | sort -u; }
+          if ! diff -q <(mods /tmp/go.sum.pinned) <(mods go.sum) >/dev/null; then
+            echo "::warning::upstream main changes this module's third-party dependency set"
+            diff <(mods /tmp/go.sum.pinned) <(mods go.sum) || true
+          else
+            echo "third-party dependency set unchanged"
+          fi
+      - name: Build and test against upstream main
+        run: |
+          set -euo pipefail
+          if ! go build ./...; then
+            echo "::error::this repo does not BUILD against upstream gofastr main; the next release will break it"
+            exit 1
+          fi
+          if ! go test ./... -count=1; then
+            echo "::error::this repo does not TEST clean against upstream gofastr main; the next release will break it"
+            exit 1
+          fi
+
+  gofastr-latest:
+    name: go (latest gofastr release)
+    runs-on: ubuntu-latest
+    if: github.event_name != 'pull_request'
+    env:
+      GOWORK: "off"
+      GOTOOLCHAIN: local
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Upgrade to the latest gofastr release
+        run: |
+          set -euo pipefail
+          # Capture the whole listing, THEN take the first line. Piping
+          # ls-remote into `head` closes the pipe early, git dies of SIGPIPE,
+          # and under `set -o pipefail` that is exit 141 — which is how this
+          # job failed on its own first run.
+          tags=$(git ls-remote --tags --refs --sort=-v:refname \
+            https://github.com/DonaldMurillo/gofastr.git 'v*')
+          latest=$(printf '%s\n' "$tags" | sed -n '1s|.*refs/tags/||p')
+          if [ -z "$latest" ]; then
+            echo "::error::could not resolve the latest gofastr tag"
+            exit 1
+          fi
+          echo "latest gofastr release: $latest"
+          pinned=$(go list -m -f '{{.Version}}' github.com/DonaldMurillo/gofastr)
+          echo "pinned in go.mod:       $pinned"
+          if [ "$latest" = "$pinned" ]; then
+            echo "already on the latest release"
+          else
+            echo "::notice::gofastr $latest is available; go.mod pins $pinned"
+            go get "github.com/DonaldMurillo/gofastr@$latest"
+          fi
+      - name: Build and test against it
+        run: go build ./... && go test ./... -count=1
+
   go:
     name: go (root module)
     runs-on: ubuntu-latest
@@ -87,6 +210,19 @@ jobs:
       - name: go test
         run: go test ./... -count=1
 
+      # The keystroke gate's numbers, per run, machine-readable. #71 asks
+      # whether p99 clusters near the ceiling, and that needs a distribution
+      # rather than one number: `gh run download <id> -n latency-gate` makes a
+      # sweep across runs possible. Uploaded even on failure, because a run
+      # that TRIPPED the ceiling is the most interesting point in the series.
+      - name: upload the latency gate reading
+        if: always() && hashFiles('example/latency-gate.json') != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: latency-gate
+          path: example/latency-gate.json
+          retention-days: 90
+
   # The eject build canary gets its own runner because it is the one test that
   # competes for the machine. It ejects every plugin into a temp module and
   # runs a cold `go build` over it; sharing a two-core runner with the chromedp
@@ -121,7 +257,7 @@ jobs:
       matrix:
         # Every plugin with a js/ directory belongs here: each commits a prebuilt
         # bundle that go:embed serves, so one left out ships stale JS silently.
-        plugin: [richtext, mermaid, monaco, tour, geomap]
+        plugin: [richtext, mermaid, monaco, tour, geomap, pdf, datagrid, chart, logstream, imageedit, formbuilder, calendar, whiteboard, scanner, genui, sqlnotebook]
     defaults:
       run:
         working-directory: ${{ matrix.plugin }}/js
@@ -152,13 +288,127 @@ jobs:
 
   # Journeys run in WebKit as well as Chromium on purpose: several shipped bugs
   # were Safari-only and invisible to Chrome-based tests.
+  # Every demo page, both themes plus 390px, captured and uploaded.
+  #
+  # docs/demo-page-design.md opens with "look at all four. Not the DOM, the
+  # pixels", and every visual defect this repo has shipped was found that way
+  # and by nothing else — a pdf mount rendered inside its own fact-chip row, a
+  # scanner whose phone viewport showed toolbars and no document, a duplicated
+  # result line. All of them passed the entire test suite.
+  #
+  # This job cannot judge a design. It removes the excuse that looking was
+  # inconvenient: the artifact is on the run, so a reviewer can see what a
+  # change did to fifteen pages without checking anything out. It runs on PRs
+  # for that reason — the pixels are most worth seeing while a change is still
+  # a proposal.
+  shots:
+    name: demo screenshots
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+          cache: true
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: e2e/package-lock.json
+      - name: install
+        working-directory: e2e
+        run: |
+          npm ci
+          npx playwright install --with-deps chromium
+      - name: capture
+        working-directory: e2e
+        env:
+          SHOTS: "1"
+        run: npx playwright test demo-shots --project=shots
+      - uses: actions/upload-artifact@v4
+        # Uploaded even when the capture fails: a run that died halfway still
+        # has the pages it managed, and a blank page is itself the finding.
+        if: always()
+        with:
+          name: demo-screenshots
+          path: e2e/shots/
+          retention-days: 14
+
+  # The measurement #66 needs, from the machine that has the problem.
+  #
+  # I could not reproduce host-page saturation locally: at ~5,900 lines/s with
+  # the CPU throttled 10x the event loop never stalled past 30ms. But the
+  # failure that raised the question happened on a two-core runner hosting the
+  # producer, a webkit browser and the driver at once, and throttling one
+  # process is not the same as oversubscribing a box.
+  #
+  # So this runs it there, at the demo's REAL 6,000 lines/s, on both engines,
+  # and prints the numbers. Manual-only: it deliberately drives the rate the
+  # rest of CI avoids, and it answers a question rather than guarding anything.
+  load-profile:
+    name: logstream load profile (manual)
+    runs-on: ubuntu-latest
+    if: github.event_name == 'workflow_dispatch'
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+          cache: true
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: e2e/package-lock.json
+      - name: install
+        working-directory: e2e
+        run: |
+          npm ci
+          npx playwright install --with-deps chromium webkit
+      - name: profile
+        working-directory: e2e
+        env:
+          LOAD_PROFILE: "1"
+          # Parameterised so the per-engine ceiling can be narrowed rather than
+          # argued about: webkit is stable at 2,500 (the whole e2e suite runs
+          # there) and saturates a two-core runner at 6,000, so the interesting
+          # rates are between.
+          GOFASTR_DEMO_FAST_LPS: ${{ inputs.load_profile_rate || '6000' }}
+        run: npx playwright test logstream-loadprofile --reporter=list
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: logstream-load-profile
+          path: e2e/test-results/
+          retention-days: 14
+
   e2e:
-    name: e2e (${{ matrix.browser }})
+    name: e2e (${{ matrix.browser }} ${{ matrix.shard }}/4)
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
+        # Sharded because one serial job stopped being able to hold the suite.
+        #
+        # workers is 1 and fullyParallel is off (journeys share persisted demo
+        # state), so a single job runs every test end to end. As plugins landed,
+        # webkit — much the slower engine — passed the point where adding one
+        # plugin pushed an UNRELATED journey over its timeout: imageedit and
+        # whiteboard each broke logstream's flood test, and a logstream-only
+        # change broke datagrid's sort test. Failures landed on whoever was
+        # unlucky rather than whoever caused them, which cost several rounds of
+        # looking in the wrong plugin.
+        #
+        # Playwright shards by file, so each shard still runs its files serially
+        # and the shared-state assumption holds within a shard.
+        #
+        # Four rather than three: file sizes are lopsided (the editor journeys
+        # dwarf everything else), and three gave 124/5/62 while four gives
+        # 48/76/30/37 — the long pole drops from 190 tests to 76. Balance is
+        # bounded by the largest single file, which sharding cannot split.
+        # See #34.
         browser: [webkit, chromium]
+        shard: [1, 2, 3, 4]
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-go@v6
@@ -183,11 +433,11 @@ jobs:
 
       - name: test
         working-directory: e2e
-        run: npx playwright test --project=${{ matrix.browser }}
+        run: npx playwright test --project=${{ matrix.browser }} --shard=${{ matrix.shard }}/4
 
       - uses: actions/upload-artifact@v4
         if: failure()
         with:
-          name: playwright-report-${{ matrix.browser }}
+          name: playwright-report-${{ matrix.browser }}-${{ matrix.shard }}
           path: e2e/playwright-report/
           retention-days: 7

@@ -13,6 +13,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -53,6 +54,25 @@ func newChrome(t *testing.T) (context.Context, context.CancelFunc) {
 			// every isolation assertion below — is unaffected by process model.
 			chromedp.Flag("disable-site-isolation-trials", true),
 			chromedp.Flag("disable-features", "IsolateOrigins,site-per-process"),
+			// chromedp waits 20s by default for Chrome to print its DevTools
+			// websocket URL, and a cold start on a loaded CI runner misses
+			// that. It surfaces as "chrome start (is Chrome installed?):
+			// websocket url timeout reached" — which reads like a missing
+			// dependency and is not: the workflow installs Chrome with
+			// setup-chrome and runs `google-chrome --version` right before
+			// these tests. main has gone red on it intermittently.
+			//
+			// A genuinely missing binary still fails, and fast: exec of a
+			// nonexistent Chrome errors immediately rather than waiting out
+			// this timeout. So raising it absorbs slow starts without hiding
+			// the failure the message describes.
+			chromedp.WSURLReadTimeout(90*time.Second),
+			// Headless Chrome defaults to a 756x413 window, which is shorter
+			// than any real one and puts anything below a demo page's hero
+			// out of view. A frame that is never painted never gets a
+			// requestAnimationFrame, so plugins that render on one silently
+			// do nothing there (#25). Emulate a real viewport instead.
+			chromedp.WindowSize(1280, 900),
 		)...,
 	)
 	ctx, cancelCtx := chromedp.NewContext(allocCtx)
@@ -256,11 +276,26 @@ func TestPhase0SmokeGate(t *testing.T) {
 	}
 
 	// --- T4: typing round-trips across the boundary into the host form ---
-	focusAndType(t, ctx, "Hello world")
-	// docChanged is debounced ~300ms; poll the host's hidden field.
-	if !pollTrue(ctx,
-		`(document.querySelector('input[name=body_json]')||{}).value && document.querySelector('input[name=body_json]').value.indexOf('Hello world') !== -1`,
-		5*time.Second) {
+	//
+	// focusAndType clicks the frame and types after a fixed 150ms. On a loaded
+	// CI runner the click does not always land focus inside the opaque frame in
+	// that window, and the keystrokes go nowhere — this test has flaked on main
+	// exactly that way. The broker tracks focus internally but does not expose
+	// it, so there is nothing to poll on; retrying the gesture is what is
+	// available.
+	//
+	// Retrying is safe for this assertion: it checks that the text is PRESENT,
+	// so a duplicated "Hello worldHello world" from a late-landing first
+	// attempt still passes, and a genuinely broken bridge still fails all three.
+	typed := false
+	for attempt := 0; attempt < 3 && !typed; attempt++ {
+		focusAndType(t, ctx, "Hello world")
+		// docChanged is debounced ~300ms; poll the host's hidden field.
+		typed = pollTrue(ctx,
+			`(document.querySelector('input[name=body_json]')||{}).value && document.querySelector('input[name=body_json]').value.indexOf('Hello world') !== -1`,
+			5*time.Second)
+	}
+	if !typed {
 		var got string
 		_ = chromedp.Run(ctx, chromedp.Evaluate(`(document.querySelector('input[name=body_json]')||{}).value||''`, &got))
 		t.Errorf("T4: typed text did not reach host body_json field. got=%q", truncate(got, 200))
@@ -296,6 +331,7 @@ func TestPhase0SmokeGate(t *testing.T) {
 	}
 	t.Logf("=== PHASE-0 LATENCY GATE === p50=%.2fms p99=%.2fms count=%d → %s",
 		metric.P50, metric.P99, metric.Count, verdict)
+	publishLatency(t, metric.P50, metric.P99, metric.Count, verdict)
 	if metric.P99 > hardCeilingMS {
 		t.Errorf("T8: p99=%.2fms exceeds hard ceiling %.0fms — the editing path is NOT usable (likely crossing the boundary per keystroke)", metric.P99, hardCeilingMS)
 	}
@@ -398,4 +434,53 @@ func truncate(s string, n int) string {
 		return s
 	}
 	return s[:n] + "…"
+}
+
+// publishLatency writes the gate's numbers somewhere a human will see them on
+// a PASSING run.
+//
+// t.Logf alone does not: `go test` swallows log output unless -v is set or the
+// test fails, and CI runs plain `go test ./... -count=1`. So the only runs that
+// ever showed a p50/p99 were the ones that failed. #71 asks to "track it across
+// runs and see whether p99 clusters near the ceiling", and that was impossible
+// to answer — I went looking for the history across twelve green main runs and
+// found no numbers at all, because green runs emit none.
+//
+// A gate whose measurement is invisible until it trips can only ever be
+// argued about after the fact. Writing to the step summary costs nothing, adds
+// no log noise, and turns the ceiling question into something with data behind
+// it.
+func publishLatency(t *testing.T, p50, p99 float64, count int, verdict string) {
+	t.Helper()
+	path := os.Getenv("GITHUB_STEP_SUMMARY")
+	if path == "" {
+		return // local run: t.Logf under -v is enough
+	}
+	// Also drop a machine-readable copy. The step summary is for a human
+	// reading one run; #71 asks whether p99 CLUSTERS near the ceiling, and
+	// nobody answers that by opening twelve summary pages. CI uploads this as
+	// an artifact, so a later sweep can fetch the numbers per run and build
+	// the distribution the ticket actually asks for.
+	if blob, mErr := json.Marshal(map[string]any{
+		"p50": p50, "p99": p99, "count": count, "verdict": verdict,
+		"hardCeilingMS": hardCeilingMS, "strictMS": strictLatencyMS,
+		"sha": os.Getenv("GITHUB_SHA"), "runID": os.Getenv("GITHUB_RUN_ID"),
+	}); mErr == nil {
+		if wErr := os.WriteFile("latency-gate.json", blob, 0o644); wErr != nil {
+			t.Logf("latency gate: could not write latency-gate.json: %v", wErr)
+		}
+	}
+
+	f, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
+	if err != nil {
+		t.Logf("latency gate: could not open GITHUB_STEP_SUMMARY: %v", err)
+		return
+	}
+	defer f.Close()
+	fmt.Fprintf(f, "### Phase 0 keystroke latency\n\n"+
+		"| p50 | p99 | samples | strict 16ms | hard ceiling %.0fms |\n"+
+		"|---|---|---|---|---|\n"+
+		"| %.2f ms | %.2f ms | %d | %s | %s |\n\n",
+		hardCeilingMS, p50, p99, count, verdict,
+		map[bool]string{true: "OVER", false: "ok"}[p99 > hardCeilingMS])
 }
