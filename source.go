@@ -99,6 +99,9 @@ const ModulePath = "github.com/DonaldMurillo/gofastr-plugins"
 //go:embed geomap/js/package-lock.json
 //go:embed geomap/js/tsconfig.json
 //go:embed geomap/js/src
+//go:embed speech/*.go
+//go:embed speech/assets
+//go:embed speech/scripts
 var bundled embed.FS
 
 //go:embed plugins.json

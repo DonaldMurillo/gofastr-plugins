@@ -131,6 +131,21 @@
       "schema": "map-v1",
       "minHeight": "360px",
       "docs": "docs/geomap.md"
+    },
+    {
+      "name": "speech",
+      "modulePath": "github.com/DonaldMurillo/gofastr-plugins/speech",
+      "version": "0.1.0",
+      "description": "On-device speech-to-text dictation powered by Whisper (Transformers.js + ONNX Runtime Web) on GoFastr's core-ui/compute ES module worker. Audio stays on the user's device and all runtime and model files are served same-origin under strict CSP via compute.RegisterFS. Pairs directly with GoFastr's built-in framework/ui dictate behaviour (ui.TextField/ui.TextArea Dictate: true) via the #gofastr-dictate data block — zero bespoke CSS.",
+      "isolation": "trusted-host-page",
+      "trusted": true,
+      "capabilities": [
+        "speech:transcribe"
+      ],
+      "frameworkCompat": ">=0.92.0",
+      "routePrefix": "/__gofastr/plugin/speech",
+      "docs": "docs/speech.md"
     }
   ]
 }
+
