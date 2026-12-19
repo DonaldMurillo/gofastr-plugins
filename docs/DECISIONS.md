@@ -17,7 +17,7 @@ the editing UX.
 1. **#38 as written** → "markdown source + live preview pane." Three competing
    plans were drafted (Claude, GLM-5.2, GPT-5.6-sol). GLM caught a real flaw:
    live-preview-via-input-trigger and native form-POST persistence **cannot
-   coexist on one form** (runtime hijacks submit on any `data-fui-rpc` form —
+   coexist on one form** (runtime hijacks submit on any `data-cui-rpc` form —
    `runtime.js:429`; input-trigger requires such a form — `runtime.js:528`; HTML
    forbids nested forms). Verified. All three plans made obsolete by the reframe.
 2. **Reframe → full Rich Text.** A real Rich Text is inherently a fat client, which
@@ -230,23 +230,86 @@ WebKit against real fixtures (`pdf/testdata/scan-jpx.pdf` went from 0 to 181,053
 non-white pixels; `scan-jbig2.pdf` renders at 316,750), both kept as regression
 fixtures. **This is why we did not need to ask core for `'wasm-unsafe-eval'`.**
 
-## Open threads
+## Decision: a capability the cage cannot hold is delivered TO it (2026-08-29)
 
-- **Upstream: capability-denied status code disagrees with itself.**
-  `docs/plugin-platform.md` (and `design/protocol-v1.md` §5) state that a denied
-  capability is "HTTP 412 on the route side", but the platform's own
-  `pluginhost.WriteCapabilityDenied` — the helper every shipped plugin calls —
-  writes **403**. The `pdf` plugin follows the implementation (403 on all three
-  routes) because uniformity matters more to a host writing one error branch
-  than either code does on its own; splitting the difference *within* a plugin
-  would be the worst outcome. Core should pick one and make prose and code
-  agree. Found 2026-07-26.
+Settled by the `scanner` plugin, and the shape generalises.
+
+An opaque-origin frame cannot have the camera. Measured four ways: a plain
+same-origin iframe gets it; `sandbox="allow-scripts"` is refused with
+`SecurityError: Invalid security origin`; adding `allow="camera *"` changes
+nothing; and only `allow-same-origin` works, which is the flag the platform
+bans. Upstream reached the same conclusion independently (gofastr#273).
+
+The rejected option was a `Permissions []string` manifest field. It would have
+shipped as a no-op — not because of the default `Permissions-Policy`, but
+because the frame cannot hold the feature at all. Adding a field that does
+nothing is worse than having no field, because it reads like a capability.
+
+**The decision: the host acquires the capability and streams its OUTPUT over the
+bridge.** The camera lives on the host page, where the permission prompt is
+against an origin a user can read; grayscale frames cross to the frame; the
+decode happens inside; the result comes back as text. Capture outside,
+processing inside, exfiltration still impossible.
+
+This is the same shape as pdf's document bytes and genui's composition tree, and
+it is now the answer for any capability in this class — geolocation, microphone,
+a native picker. The cage does not get widened to reach a device; the device's
+output is handed in.
+
+One consequence a host must know: the framework's default `Permissions-Policy`
+denies the camera to the **host document** too, so it fails there as a console
+error rather than a prompt. That is opt-in per host, and the manifest has no way
+to declare the requirement — filed as gofastr#294.
+
+## Decision: no `'unsafe-eval'`, ever, and what that costs (2026-08-29)
+
+The framed CSP grants no string eval, and the narrow wasm tier proposed in
+gofastr#255 deliberately does not either.
+
+The cost is concrete and worth stating rather than discovering: **a library that
+compiles at runtime cannot run in the cage, however it ships.** AlaSQL is pure
+JavaScript with no wasm anywhere and still cannot execute a query, because it
+builds queries with `new Function`. "Pure JS" is not the property that matters;
+"does not eval" is.
+
+Measured, in the cage, under the real framed CSP: `eval` and `new Function` both
+throw `EvalError`, with and without `'wasm-unsafe-eval'` — that tier grants
+WebAssembly compilation and nothing else. SQLite via `sql.js` runs under it
+(3.49.1, 9 ms init on chromium, 24 ms on webkit) and fails without it.
+
+So the ordering for an engine plugin is: wasm under the narrow tier if the
+engine has a wasm build, otherwise a library that does not compile at runtime,
+and never `'unsafe-eval'`. A plugin that needs the last one is a plugin this
+platform should not host.
+
+## Threads, and how they closed
+
+Nothing in this section is open. It is kept struck-through rather than deleted
+because a decision log that silently drops what it once flagged is worth less
+than one that shows what turned out to be wrong.
+
+- ~~**Upstream: capability-denied status code disagrees with itself.**~~
+  **RESOLVED.** This page's prose said "HTTP 412 on the route side"; the
+  platform's own `pluginhost.WriteCapabilityDenied` — the helper every shipped
+  plugin calls — wrote **403**. (The original entry also blamed
+  `design/protocol-v1.md` §5. It never contained the string: `git log -S412`
+  finds it only in `plugin-platform.md`. Recorded because a wrong citation in a
+  decision log outlives the decision it cites.) The `pdf` plugin followed the implementation because uniformity
+  matters more to a host writing one error branch than either code does alone.
+  Core has since reconciled on 403 and says so in its own plugin-platform page
+  ("closed with `403 E_CAPABILITY_DENIED`. This is the reconciliation").
+  Found 2026-07-26, confirmed resolved against gofastr v0.79.0 on 2026-09-01.
 
 
-- **GPT-5.6-sol's crux take is PENDING** — its provider was rate-capped during
-  the session (openai-codex 5h window). Add it when the window reopens; a genuine
-  *alternative* isolation model would be more valuable than a third agreement.
-- **GitHub remote** not yet created (repo is local-only).
+- ~~**GPT-5.6-sol's crux take is PENDING**~~ — dropped 2026-09-01. It was parked
+  on a rate-capped provider window in July and never picked back up. The
+  isolation model it would have critiqued has since been validated the harder
+  way: measured on both engines, and recorded in
+  [`plugin-platform.md`](plugin-platform.md) § "What the cage can and cannot
+  host".
+- ~~**GitHub remote** not yet created (repo is local-only).~~ Created; the repo
+  publishes releases, with `plugins.json` as the asset hosts fetch. v0.5.0 is
+  current.
 - **Phases 1–3 COMPLETE (2026-07-13):**
   - Phase 1 — full editor + SSR read view + a11y gate (axe, zero
     serious/critical across framed/trusted/SSR + open menus) + mobile gate
@@ -260,4 +323,7 @@ fixtures. **This is why we did not need to ask core for `'wasm-unsafe-eval'`.**
     with #37: grants reuse the battery/auth resource:verb scope grammar via
     auth.HasScope — no parallel registry); dogfood screenshots
     (light/dark × desktop/mobile × framed/trusted/SSR).
-  - Phase 4 (collaboration/CRDT, presence) remains future work by design.
+  - Phase 4 (collaboration/CRDT, presence) shipped as the `whiteboard` plugin:
+    the host owns the SSE fan-out, replay-on-join and presence, and the cage
+    collaborates with people it cannot reach. See
+    [`whiteboard.md`](whiteboard.md).

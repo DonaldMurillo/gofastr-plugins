@@ -251,6 +251,37 @@ test("the document survives a reload — the body is server-rendered back into t
   await deletePost(page, id);
 });
 
+/**
+ * Flip a post's published status and WAIT for the server to have done it.
+ *
+ * The button submits a form, so clicking it starts a POST and a navigation.
+ * Navigating on to the homepage without waiting races that round trip: on a
+ * loaded runner the homepage renders before the status change is committed,
+ * and the assertion then retries against a DOM snapshot that will never
+ * change, because a locator re-query does not reload the page. It failed
+ * twice that way on CI while passing every time locally.
+ */
+async function toggleStatus(page: Page, id: string): Promise<void> {
+  await page.goto(`${BLOGAPP}/admin`);
+  const form = page.locator(`form[action="/admin/posts/${id}/status"]`);
+  const target = form.locator('input[name="status"]');
+  const before = await target.getAttribute("value");
+  await form.locator("button").click();
+  // Wait for the REDIRECT TO LAND, not merely for the POST to answer.
+  //
+  // Waiting on the response alone was the first attempt at this, and it fixed
+  // the original stale-homepage race while creating a second one: the POST
+  // answers 303, the browser then navigates to /admin, and the caller's next
+  // goto collided with that in-flight navigation. CI said so exactly:
+  // "Navigation to /  is interrupted by another navigation to /admin".
+  //
+  // waitForURL("/admin") was the second attempt, and it waited for nothing:
+  // the page is already on /admin, and waitForURL returns at once when the
+  // URL already matches. The flipped hidden input exists only on the /admin
+  // page the redirect lands on, after the status change has committed.
+  await expect(target).not.toHaveValue(before ?? "", { timeout: 15_000 });
+}
+
 test("publish and unpublish move a post on and off the public site", async ({ page }) => {
   await login(page);
   const id = await newPost(page);
@@ -263,14 +294,12 @@ test("publish and unpublish move a post on and off the public site", async ({ pa
   await page.goto(`${BLOGAPP}/`);
   await expect(page.getByRole("link", { name: "Toggled visibility" })).toHaveCount(0);
 
-  await page.goto(`${BLOGAPP}/admin`);
-  await page.locator(`form[action="/admin/posts/${id}/status"] button`).click();
+  await toggleStatus(page, id);
   await page.goto(`${BLOGAPP}/`);
   await expect(page.getByRole("link", { name: /Toggled visibility/ }).first()).toBeVisible();
 
   // And back off again.
-  await page.goto(`${BLOGAPP}/admin`);
-  await page.locator(`form[action="/admin/posts/${id}/status"] button`).click();
+  await toggleStatus(page, id);
   await page.goto(`${BLOGAPP}/`);
   await expect(page.getByRole("link", { name: "Toggled visibility" })).toHaveCount(0);
 

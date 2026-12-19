@@ -17,18 +17,31 @@ import (
 	"encoding/hex"
 	"fmt"
 	"log"
+	"log/slog"
 	"net"
 	"net/http"
 	"os"
 	"strings"
 	"sync"
 
+	"github.com/DonaldMurillo/gofastr-plugins/calendar"
+	"github.com/DonaldMurillo/gofastr-plugins/chart"
+	"github.com/DonaldMurillo/gofastr-plugins/datagrid"
+	"github.com/DonaldMurillo/gofastr-plugins/formbuilder"
+	"github.com/DonaldMurillo/gofastr-plugins/genui"
 	"github.com/DonaldMurillo/gofastr-plugins/geomap"
+	"github.com/DonaldMurillo/gofastr-plugins/imageedit"
+	"github.com/DonaldMurillo/gofastr-plugins/logstream"
 	"github.com/DonaldMurillo/gofastr-plugins/mermaid"
 	"github.com/DonaldMurillo/gofastr-plugins/monaco"
 	"github.com/DonaldMurillo/gofastr-plugins/pdf"
+	"github.com/DonaldMurillo/gofastr-plugins/pluginhost"
 	"github.com/DonaldMurillo/gofastr-plugins/richtext"
+	"github.com/DonaldMurillo/gofastr-plugins/scanner"
+	"github.com/DonaldMurillo/gofastr-plugins/sqlnotebook"
 	"github.com/DonaldMurillo/gofastr-plugins/tour"
+	"github.com/DonaldMurillo/gofastr-plugins/whiteboard"
+	"github.com/DonaldMurillo/gofastr/core/middleware"
 	"github.com/DonaldMurillo/gofastr/framework"
 )
 
@@ -36,7 +49,25 @@ import (
 // by main and the e2e tests so they exercise the exact same wiring.
 func newApp() (*framework.App, error) {
 	app := framework.NewApp(
-		framework.WithConfig(framework.AppConfig{Name: "gofastr-plugins-example"}),
+		framework.WithConfig(framework.AppConfig{
+			Name: "gofastr-plugins-example",
+			// The scanner needs the camera ON THIS PAGE. The framework's
+			// default Permissions-Policy is
+			// "geolocation=(), microphone=(), camera=()", which denies it to
+			// the document itself — so getUserMedia fails on the HOST too, not
+			// just in the cage, and the failure surfaces as a console error
+			// rather than a prompt. A host that mounts the scanner has to opt
+			// in like this; docs/scanner.md says so, and nothing else here
+			// needs the camera, so the grant is 'self' and nothing wider.
+			//
+			// scanner's manifest DECLARES this requirement, and the boot check
+			// at the end of this function reports a host that has not met it.
+			// The declaration does not grant anything and cannot: this line is
+			// still what actually opens the camera.
+			SecurityHeaders: middleware.SecurityHeadersConfig{
+				PermissionsPolicy: examplePermissionsPolicy,
+			},
+		}),
 	)
 
 	// The Rich Text editor plugin. WithDevGrantAll lets the unauthenticated demo
@@ -116,9 +147,156 @@ func newApp() (*framework.App, error) {
 		pdf.WithExportHandler(demoExport),
 	))
 
+	// The data grid — the fifth SANDBOXED heavy-JS plugin, and the one whose
+	// traffic profile differs from every other plugin here: not one document
+	// but 100,000 rows, crossing the bridge one page at a time. The frame
+	// has connect-src 'none' and can never fetch its own rows; sorting,
+	// filtering and paging all run in the Go rows source below (see
+	// example/datagrid.go — the dataset is deterministic so the e2e journey
+	// can assert exact cells at row 50,000). Demo at /datagrid.
+	//
+	// WithCellWriteHandler / WithExportHandler grant the optional
+	// data:write / data:export capabilities so the gallery exercises the
+	// whole surface; a real app picks the narrowest set it needs.
+	app.RegisterPlugin(datagrid.New(
+		datagrid.WithDevGrantAll(),
+		datagrid.WithDemoPage(),
+		datagrid.WithRowsSource(demoGridDataset.rows),
+		datagrid.WithCellWriteHandler(demoGridDataset.writeCell),
+		datagrid.WithExportHandler(demoGridExport),
+		datagrid.WithDemoDoc(demoGridDoc()),
+	))
+
+	// The chart plugin — one chart spec, two agreeing renderers. The server
+	// renders a static SVG (chart/ssr) that stands on its own with JavaScript
+	// off; the sandboxed Observable Plot frame hydrates it into an interactive
+	// chart, and the host adapter hides the static node once the frame reports
+	// ready. Both renderers share the same spec, theme tokens, and — via a
+	// faithful port of d3-array's tick algorithm — the same axis tick labels.
+	// Demo at /chart.
+	app.RegisterPlugin(chart.New(
+		chart.WithDevGrantAll(),
+		chart.WithDemoPage(),
+	))
+
+	// The log stream — the eighth sandboxed heavy-JS plugin, and the only one
+	// whose traffic is not turn-based: the host PUSHES log lines into the
+	// frame without ever being asked, and the bridge's backpressure (a
+	// 4-batch ack window, a bounded host buffer, oldest-end drops with a
+	// visible marker in the terminal) is the product. The demo source is a
+	// deterministic synthetic generator (example/logstream.go) with a page
+	// control switching between 5 lines/s and a 6,000 lines/s flood that the
+	// frame's ~60-batches/s render rate provably cannot absorb. Demo at
+	// /logstream.
+	app.RegisterPlugin(logstream.New(
+		logstream.WithDevGrantAll(),
+		logstream.WithDemoPage(),
+		logstream.WithSource(demoLogs.source),
+		logstream.WithDemoControlURL(demoLogControlPath),
+	))
+
+	// Generative UI — the plugin where the untrusted input is a MODEL'S
+	// OUTPUT. It composes from a fixed registry of components rather than
+	// emitting markup, and the composition is validated in Go before it is
+	// stored and again in the frame before it is rendered. The composer here
+	// is the deterministic fixture one: no key, no network, same answers every
+	// run. Demo at /genui.
+	app.RegisterPlugin(genui.New(
+		genui.WithDevGrantAll(),
+		genui.WithDemoPage(),
+	))
+
+	// The scanner — the plugin whose input is a DEVICE, and the one that
+	// proves a capability the cage cannot hold can still be delivered to it.
+	// An opaque-origin frame is refused getUserMedia outright, so this page
+	// keeps the camera and pushes grayscale frames over the bridge; the
+	// decoder runs inside the cage under connect-src 'none'. Demo at
+	// /scanner.
+	app.RegisterPlugin(scanner.New(
+		scanner.WithDevGrantAll(),
+		scanner.WithDemoPage(),
+	))
+
+	// The SQL notebook — the only plugin here that opts into the
+	// 'wasm-unsafe-eval' tier, and the one that settled whether WebAssembly
+	// can run in the cage at all. A real SQLite engine compiles inside an
+	// opaque-origin frame with connect-src 'none', which means the frame
+	// cannot fetch its own engine: the host reads the .wasm and hands it
+	// across the bridge as bytes. A database that cannot phone home. Demo at
+	// /sqlnotebook.
+	app.RegisterPlugin(sqlnotebook.New(
+		sqlnotebook.WithDevGrantAll(),
+		sqlnotebook.WithDemoPage(),
+	))
+
+	// The image editor — the pdf plugin's design applied to a second file
+	// format: the cage is the product, not the tax. The frame has
+	// connect-src 'none' and receives the image bytes over the bridge; the
+	// canonical doc is an OPERATION LIST (crop/rotate/annotate/redact), and
+	// every export is re-rendered by Go from that list — EXIF stripped,
+	// caps enforced, redactions verified against the produced bytes. Demo
+	// at /imageedit.
+	//
+	// WithUploadHandler grants the optional upload:images capability so the
+	// demo can load a local image (the bytes cross the bridge, never the
+	// network); the uploads land in the in-memory store below and become
+	// addressable ids the demo source resolves.
+	app.RegisterPlugin(imageedit.New(
+		imageedit.WithDevGrantAll(),
+		imageedit.WithDemoPage(),
+		imageedit.WithSource(demoImageeditSource),
+		imageedit.WithUploadHandler(demoImageeditUpload),
+		imageedit.WithExportHandler(demoImageeditExport),
+	))
+	// The form builder — the ninth sandboxed plugin, and the only one that
+	// authors the framework itself: its output is a form schema the server
+	// consumes and enforces, not content it displays. The design demo runs
+	// at /formbuilder; /formbuilder/live renders the SAVED schema through
+	// GoFastr's own ui.Form and re-validates every rule in Go on POST —
+	// design a required field with a pattern in the cage, then try to get
+	// garbage past the live form. That round trip is the whole argument.
+	app.RegisterPlugin(formbuilder.New(
+		formbuilder.WithDevGrantAll(),
+		formbuilder.WithDemoPage(),
+	))
+
+	// The calendar — the plugin with no calendar library. Month/week/day
+	// views are hand-written inside the sandboxed frame; RRULE expansion,
+	// timezone conversion and conflict detection all run in the Go events
+	// source below (see example/calendar.go — the seed contains every hard
+	// case: a gap-spanner on the 2026 spring-forward, a weekly series
+	// straddling both transitions, a conflict pair, all-day and
+	// midnight-spanning events). The frame sends move INTENTS; the server
+	// decides what a drag across a DST boundary actually means. Demo at
+	// /calendar, with jump buttons straight to both 2026 DST weekends.
+	app.RegisterPlugin(calendar.New(
+		calendar.WithDevGrantAll(),
+		calendar.WithDemoPage(),
+		calendar.WithEventsSource(demoCalendarEvents),
+		calendar.WithDemoDoc(demoCalendarDoc()),
+	))
+
+	// The whiteboard — the tenth sandboxed plugin, and the answer to "surely
+	// collaboration needs a socket in the frame". It does not: strokes are
+	// Yjs CRDT updates, opaque binary blobs that cross the postMessage
+	// bridge, and the ROOM HUB below owns the only network leg (SSE fan-out
+	// to other browsers, replay for late joiners). The frame keeps
+	// connect-src 'none'. Identity is assigned hub-side: an opaque pid and a
+	// colour, never a name. Demo at /whiteboard — open it in two windows.
+	wbHub := newWhiteboardHub()
+	app.RegisterPlugin(whiteboard.New(
+		whiteboard.WithDevGrantAll(),
+		whiteboard.WithDemoPage(),
+		whiteboard.WithRoomHub(wbHub.Subscribe, wbHub.Publish),
+	))
+
 	if err := app.InitPlugins(); err != nil {
 		return nil, err
 	}
+
+	registerDemoGridExportRoute(app.Router())
+
+	registerDemoImageeditExportRoute(app.Router())
 
 	// The gallery shell owns "/": a homepage + persistent sidebar that frames
 	// each plugin's demo. Registered after InitPlugins so it sits alongside the
@@ -126,8 +304,32 @@ func newApp() (*framework.App, error) {
 	registerShell(app.Router())
 	registerRecipePages(app.Router())
 	registerDemoExportRoute(app.Router())
+	registerDemoLogControlRoute(app.Router())
+
+	// Report any plugin whose declared host-page requirement this app has not
+	// met. It logs and never fails, by upstream's design: a plugin must not be
+	// able to take an app down by declaring something. The value is that a host
+	// which forgets the Permissions-Policy above is told which plugin needs it,
+	// at boot, instead of meeting a getUserMedia error in the console with
+	// nothing naming the cause.
+	pluginhost.CheckHostRequirements(slog.Default(), examplePermissionsPolicy, hostRequirementModules()...)
 
 	return app, nil
+}
+
+// examplePermissionsPolicy is named rather than inline so the boot check above
+// and TestExamplePolicySatisfiesEveryDeclaredHostRequirement read the SAME
+// string the app serves. Two copies would let the test pass while the app
+// shipped a policy that denies the camera.
+const examplePermissionsPolicy = "geolocation=(), microphone=(), camera=(self)"
+
+// hostRequirementModules lists the plugins this app mounts that declare a
+// host-page requirement. Kept beside the registrations above rather than
+// derived, because framework.App exposes no module list to walk.
+func hostRequirementModules() []pluginhost.ClientModule {
+	return []pluginhost.ClientModule{
+		{Name: scanner.Name, Manifest: scanner.New().Manifest()},
+	}
 }
 
 // demoPlaces is the fixed dataset behind the geomap search box in this example.

@@ -26,9 +26,19 @@ var demoEntries = []demoEntry{
 	{"richtext", "Rich Text", "/richtext", "ProseMirror block editor — full Notion-class editing.", "sandboxed", "📝"},
 	{"mermaid", "Mermaid", "/mermaid", "Author diagrams and see them render live.", "sandboxed", "📊"},
 	{"monaco", "Monaco", "/monaco", "The VS Code editor — configurable, with a diff mode.", "sandboxed", "🖥️"},
+	{"datagrid", "Data Grid", "/datagrid", "100,000 rows over the bridge — sort, filter and paging all run in Go; the frame only ever holds pages.", "sandboxed", "🗂️"},
 	{"pdf", "PDF", "/pdf", "View, annotate and truly redact PDFs — the frame has no network at all.", "sandboxed", "📄"},
 	{"tour", "Guided Tour", "/tour", "Appcues-style tour that spotlights real page elements.", "trusted", "🧭"},
 	{"map", "Geomap", "/map", "MapLibre + OpenFreeMap vector map — editable pins, search, clustering.", "trusted", "🗺️"},
+	{"chart", "Chart", "/chart", "One spec, two renderers — a pure-Go SSR SVG hydrated by a sandboxed Plot frame.", "sandboxed", "📈"},
+	{"logstream", "Log Stream", "/logstream", "A live log tail pushed across the sandbox — the frame acks every batch, and overflow shows up as a visible drop marker.", "sandboxed", "📜"},
+	{"imageedit", "Image Edit", "/imageedit", "Crop, annotate and redact — the doc is an operation list, and Go re-renders every export from it.", "sandboxed", "🖼️"},
+	{"formbuilder", "Form Builder", "/formbuilder", "Design a form in the sandbox — the schema is data only, Go validates every save, and the live route enforces it server-side.", "sandboxed", "🧩"},
+	{"calendar", "Calendar", "/calendar", "Month/week/day views written from scratch — recurrence, timezones and conflicts are answered in Go; the frame only renders what the server resolved.", "sandboxed", "📅"},
+	{"whiteboard", "Whiteboard", "/whiteboard", "Two windows, one board — Yjs CRDT updates relayed between browsers by the host while the frame keeps connect-src 'none'.", "sandboxed", "🖊️"},
+	{"genui", "Generative UI", "/genui", "A model composes the view from a fixed registry of components — anything outside it is refused twice, once in Go and again in the frame.", "sandboxed", "🪄"},
+	{"sqlnotebook", "SQL Notebook", "/sqlnotebook", "A real SQLite engine compiled to WebAssembly, running in a frame that cannot reach the network.", "sandboxed", "🗃️"},
+	{"scanner", "Scanner", "/scanner", "The camera is unreachable from the frame, so this page holds it and sends pixels down — the decode happens in the cage.", "sandboxed", "🔍"},
 }
 
 // recipeEntries are the whole-app recipes. They get their own sidebar section
@@ -46,6 +56,7 @@ var demoEntries = []demoEntry{
 var recipeEntries = []demoEntry{
 	{"blogsite", "Markdown blog", "/recipes/blogsite", "Posts are markdown files that ship with the app.", "recipe", "📁"},
 	{"blogapp", "Authored blog", "/recipes/blogapp", "Write posts in the browser. The app stores them in SQLite and sends readers server-rendered HTML.", "recipe", "✍️"},
+	{"relayboard", "Measured funnel", "/recipes/relayboard", "A three-screen product whose analytics run first-party: attribution survives client-side navigation, and the browser talks only to your origin.", "recipe", "📉"},
 }
 
 // registerShell mounts the gallery shell at "/". The plugin demos keep their own

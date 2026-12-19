@@ -38,11 +38,13 @@ import (
 	"strings"
 
 	appui "github.com/DonaldMurillo/gofastr/core-ui/app"
+	"github.com/DonaldMurillo/gofastr/core/textsafe"
 	"github.com/DonaldMurillo/gofastr/framework"
 	uitheme "github.com/DonaldMurillo/gofastr/framework/ui/theme"
 	"github.com/DonaldMurillo/gofastr/framework/uihost"
-	"github.com/DonaldMurillo/gofastr/sqlite"
+	_ "github.com/DonaldMurillo/gofastr/sqlite/stdlib"
 
+	"github.com/DonaldMurillo/gofastr-plugins/recipes/blogapp/siteheader"
 	"github.com/DonaldMurillo/gofastr-plugins/richtext"
 	"github.com/DonaldMurillo/gofastr-plugins/richtext/ssr"
 )
@@ -53,14 +55,21 @@ type app struct {
 	sessions *sessions
 }
 
-// openDB opens the database. GoFastr's own pure-Go SQLite engine, so this
-// recipe adds no module dependency and needs no cgo toolchain — `go build`
-// works with CGO_ENABLED=0 on a machine with no C compiler.
+// openDB opens the database through gofastr's sqlite/stdlib driver
+// (modernc, pure Go — no cgo toolchain needed, CGO_ENABLED=0 builds).
+// The in-memory default caps the pool at one connection: each pooled
+// connection would otherwise get its own private database and the
+// second connection would see an empty schema.
 func openDB() (*sql.DB, error) {
 	if path := os.Getenv("BLOG_DB"); path != "" {
-		return sqlite.OpenFile(path)
+		return sql.Open("sqlite3", path)
 	}
-	return sqlite.Open()
+	db, err := sql.Open("sqlite3", ":memory:")
+	if err != nil {
+		return nil, err
+	}
+	db.SetMaxOpenConns(1)
+	return db, nil
 }
 
 // newApp builds the whole application ready to serve. Shared by main and the
@@ -73,7 +82,10 @@ func newApp(db *sql.DB) (*framework.App, *app, error) {
 	a := &app{store: store, sessions: newSessions()}
 
 	uiApp := appui.NewApp(siteName)
-	uiApp.WithTheme(uitheme.Default())
+	// siteheader owns one token of its own (the phone menu's stagger, in
+	// siteheader.tokens.css); the theme must carry it or the owned sheet's
+	// var() reads nothing.
+	uiApp.WithTheme(uitheme.Default().Extend(siteheader.Tokens))
 	layout := a.newLayout()
 	uiApp.SetDefaultLayout(layout)
 	a.registerPublicScreens(uiApp, layout)
@@ -108,10 +120,10 @@ func newApp(db *sql.DB) (*framework.App, *app, error) {
 	// is installed app-wide precisely so it also runs for the plugin's own
 	// /__gofastr/plugin/richtext/* endpoints.
 	//
-	// gateAdminScreens then protects the host-rendered /admin pages, and
-	// resolveOr404 turns a request for a post that does not exist into a real
-	// 404 before the host can answer 200 for it.
-	fw.Use(a.sessionMiddleware, a.gateAdminScreens, a.resolveOr404)
+	// gateAdminScreens then protects the host-rendered /admin pages. Nothing
+	// here has to police unknown slugs: each public screen answers its own
+	// status through uihost.ScreenStatusCode. See the 404 section in public.go.
+	fw.Use(a.sessionMiddleware, a.gateAdminScreens)
 
 	// No WithDevGrantAll here, unlike example/. That flag skips BOTH sides of
 	// the capability gate for unauthenticated demo pages; an app with a real
@@ -172,11 +184,17 @@ func (a *app) uploadImage(ctx context.Context, req richtext.UploadRequest) (rich
 	}
 	// The plugin already sniffed the bytes and rejected non-images before
 	// calling this, so req.Type is the detected type rather than the caller's
-	// claim.
+	// claim. The file name is the caller's, so it is checked like any
+	// other text bound into SQL. Base64 is always ASCII; the check on it
+	// costs one pass and says so to the analyzer.
+	data := base64.StdEncoding.EncodeToString(req.Bytes)
+	if !textsafe.Storable(req.Type) || !textsafe.Storable(req.Name) || !textsafe.Storable(data) {
+		return richtext.UploadResult{}, ErrNotStorable
+	}
 	id, err := a.store.PutImage(&Image{
 		Mime: req.Type,
 		Name: req.Name,
-		Data: base64.StdEncoding.EncodeToString(req.Bytes),
+		Data: data,
 	})
 	if err != nil {
 		return richtext.UploadResult{}, err
@@ -244,7 +262,7 @@ func (a *app) gateAdminScreens(next http.Handler) http.Handler {
 		"/admin/logout":       true,
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if strings.HasPrefix(r.URL.Path, "/admin") && !open[r.URL.Path] {
+		if (r.URL.Path == "/admin" || strings.HasPrefix(r.URL.Path, "/admin/")) && !open[r.URL.Path] {
 			requireAdmin(next).ServeHTTP(w, r)
 			return
 		}
@@ -272,7 +290,10 @@ func main() {
 	if err != nil {
 		log.Fatalf("listen: %v", err)
 	}
-	posts, _ := a.store.All()
+	posts, err := a.store.All()
+	if err != nil {
+		log.Fatalf("read posts: %v", err)
+	}
 	log.Printf("blogapp: %d posts in the database; sign in at /admin/login (password %q)",
 		len(posts), adminPassword())
 	fmt.Printf("blogapp listening on http://localhost:%d/\n", ln.Addr().(*net.TCPAddr).Port)
