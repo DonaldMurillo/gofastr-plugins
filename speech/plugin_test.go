@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -21,10 +23,17 @@ func TestInitRequiresModelsAndRuntime(t *testing.T) {
 	if err := New(WithModels(models)).Init(nil); err == nil || !strings.Contains(err.Error(), "WithRuntime") {
 		t.Fatalf("expected WithRuntime error, got %v", err)
 	}
+	runtime := fstest.MapFS{"transformers.web.min.js": {Data: []byte("export const env = {};")}}
+	if err := New(WithModels(models), WithRuntime(runtime), WithModel("../escape")).Init(nil); err == nil || !strings.Contains(err.Error(), "invalid model") {
+		t.Fatalf("expected invalid model error, got %v", err)
+	}
 }
 
-func TestManifestDeclaresMicrophoneRequirement(t *testing.T) {
+func TestManifestValidatesAndDeclaresMicrophoneRequirement(t *testing.T) {
 	m := New().Manifest()
+	if err := m.Validate(); err != nil {
+		t.Fatalf("Manifest.Validate(): %v", err)
+	}
 	if m.Title == "" {
 		t.Fatal("manifest title is empty")
 	}
@@ -45,11 +54,14 @@ func TestInitRegistersComputeWorkerFSAndDataBlock(t *testing.T) {
 		"whisper-base/config.json": {Data: []byte(`{"model_type":"whisper"}`)},
 	}
 
+	const rtName = "speech-unit-runtime"
+	const mdName = "speech-unit-models"
 	p := New(
 		WithRuntime(runtimeFS),
 		WithModels(modelsFS),
 		WithModel("whisper-base"),
 		WithLanguage("es"),
+		withFSNames(rtName, mdName),
 	)
 	if err := p.Init(nil); err != nil {
 		t.Fatalf("Init: %v", err)
@@ -69,7 +81,7 @@ func TestInitRegistersComputeWorkerFSAndDataBlock(t *testing.T) {
 
 	// Verify compute FS serves runtime & model files with proper headers.
 	recJS := httptest.NewRecorder()
-	widget.ServeComputeAsset(recJS, httptest.NewRequest(http.MethodGet, "/__gofastr/compute/"+RuntimeFSName+"/transformers.web.min.js", nil))
+	widget.ServeComputeAsset(recJS, httptest.NewRequest(http.MethodGet, "/__gofastr/compute/"+rtName+"/transformers.web.min.js", nil))
 	if recJS.Code != http.StatusOK {
 		t.Fatalf("runtime js status=%d", recJS.Code)
 	}
@@ -81,13 +93,13 @@ func TestInitRegistersComputeWorkerFSAndDataBlock(t *testing.T) {
 	}
 
 	recWASM := httptest.NewRecorder()
-	widget.ServeComputeAsset(recWASM, httptest.NewRequest(http.MethodGet, "/__gofastr/compute/"+RuntimeFSName+"/ort-wasm-simd-threaded.wasm", nil))
+	widget.ServeComputeAsset(recWASM, httptest.NewRequest(http.MethodGet, "/__gofastr/compute/"+rtName+"/ort-wasm-simd-threaded.wasm", nil))
 	if recWASM.Code != http.StatusOK || recWASM.Header().Get("Content-Type") != "application/wasm" {
 		t.Fatalf("runtime wasm status=%d ct=%q", recWASM.Code, recWASM.Header().Get("Content-Type"))
 	}
 
 	recModel := httptest.NewRecorder()
-	widget.ServeComputeAsset(recModel, httptest.NewRequest(http.MethodGet, "/__gofastr/compute/"+ModelsFSName+"/whisper-base/config.json", nil))
+	widget.ServeComputeAsset(recModel, httptest.NewRequest(http.MethodGet, "/__gofastr/compute/"+mdName+"/whisper-base/config.json", nil))
 	if recModel.Code != http.StatusOK || !strings.Contains(recModel.Body.String(), "whisper") {
 		t.Fatalf("model config status=%d body=%q", recModel.Code, recModel.Body.String())
 	}
@@ -104,8 +116,44 @@ func TestInitRegistersComputeWorkerFSAndDataBlock(t *testing.T) {
 	if got.Worker != WorkerName || got.Model != "whisper-base" || got.Config.Language != "es" {
 		t.Fatalf("unexpected data block: %+v", got)
 	}
-	if got.Config.RuntimeBase != "/__gofastr/compute/"+RuntimeFSName+"/" ||
-		got.Config.ModelsBase != "/__gofastr/compute/"+ModelsFSName+"/" {
+	if got.Config.RuntimeBase != "/__gofastr/compute/"+rtName+"/" ||
+		got.Config.ModelsBase != "/__gofastr/compute/"+mdName+"/" {
 		t.Fatalf("unexpected bases: %+v", got.Config)
+	}
+}
+
+func TestInitConfinesDirFSSymlinks(t *testing.T) {
+	outside := t.TempDir()
+	secretPath := filepath.Join(outside, "secret.txt")
+	if err := os.WriteFile(secretPath, []byte("top-secret"), 0o600); err != nil {
+		t.Fatalf("write secret: %v", err)
+	}
+	runtimeDir := t.TempDir()
+	modelsDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(runtimeDir, "transformers.web.min.js"), []byte("export const env = {};"), 0o644); err != nil {
+		t.Fatalf("write runtime: %v", err)
+	}
+	if err := os.MkdirAll(filepath.Join(modelsDir, "whisper-tiny.en"), 0o755); err != nil {
+		t.Fatalf("mkdir model: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(modelsDir, "whisper-tiny.en", "config.json"), []byte(`{}`), 0o644); err != nil {
+		t.Fatalf("write model: %v", err)
+	}
+	if err := os.Symlink(secretPath, filepath.Join(modelsDir, "escape.txt")); err != nil {
+		t.Skipf("symlink creation unavailable: %v", err)
+	}
+
+	p := New(
+		WithRuntime(os.DirFS(runtimeDir)),
+		WithModels(os.DirFS(modelsDir)),
+		withFSNames("speech-confine-rt", "speech-confine-md"),
+	)
+	if err := p.Init(nil); err != nil {
+		t.Fatalf("Init: %v", err)
+	}
+	rec := httptest.NewRecorder()
+	widget.ServeComputeAsset(rec, httptest.NewRequest(http.MethodGet, "/__gofastr/compute/speech-confine-md/escape.txt", nil))
+	if rec.Code == http.StatusOK || strings.Contains(rec.Body.String(), "top-secret") {
+		t.Fatalf("symlink escaped confinement: status=%d body=%q", rec.Code, rec.Body.String())
 	}
 }

@@ -16,15 +16,15 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
-	"net/http"
 	"sync"
 	"sync/atomic"
 
+	coreapp "github.com/DonaldMurillo/gofastr/core-ui/app"
 	"github.com/DonaldMurillo/gofastr/core-ui/compute"
 	"github.com/DonaldMurillo/gofastr/core-ui/registry"
-	"github.com/DonaldMurillo/gofastr/core/render"
 	"github.com/DonaldMurillo/gofastr/framework"
 	"github.com/DonaldMurillo/gofastr/framework/pluginhost"
+	"github.com/DonaldMurillo/gofastr/framework/uihost"
 )
 
 // Identity, compute, and route constants.
@@ -65,49 +65,24 @@ type dictateWorkerConf struct {
 	Language    string `json:"language,omitempty"`
 }
 
-// swapFS delegates fs.FS calls to an atomically replaceable backing fs.FS so
-// repeated Init calls (e.g. across tests in one process) can update the active
-// runtime or model tree while keeping compute.RegisterFS idempotent on the
-// same comparable *swapFS pointer.
-type swapFS struct {
-	mu   sync.RWMutex
-	base fs.FS
-}
-
-func (s *swapFS) set(f fs.FS) {
-	s.mu.Lock()
-	s.base = f
-	s.mu.Unlock()
-}
-
-func (s *swapFS) Open(name string) (fs.File, error) {
-	s.mu.RLock()
-	f := s.base
-	s.mu.RUnlock()
-	if f == nil {
-		return nil, fs.ErrNotExist
-	}
-	return f.Open(name)
-}
-
 var (
-	registerOnce    sync.Once
+	dataBlockOnce   sync.Once
 	activeDataBlock atomic.Pointer[[]byte]
-	activeRuntimeFS = &swapFS{}
-	activeModelsFS  = &swapFS{}
 )
 
 // Plugin is the on-device Whisper speech-to-text plugin. It implements
 // [framework.Plugin].
 type Plugin struct {
-	capabilities []string
-	models       fs.FS
-	runtime      fs.FS
-	model        string
-	language     string
-	workerName   string
-	workerJS     []byte
-	withDemoPage bool
+	capabilities  []string
+	models        fs.FS
+	runtime       fs.FS
+	model         string
+	language      string
+	workerName    string
+	workerJS      []byte
+	runtimeFSName string
+	modelsFSName  string
+	withDemoPage  bool
 }
 
 // Option configures a [Plugin].
@@ -153,7 +128,7 @@ func WithCapabilities(caps ...string) Option {
 }
 
 // WithDemoPage registers a self-contained dictation demo page at [DemoURL]
-// using GoFastr's standard UI fields (zero bespoke CSS).
+// using GoFastr's standard UIHost and UI fields (zero bespoke CSS).
 func WithDemoPage() Option {
 	return func(p *Plugin) { p.withDemoPage = true }
 }
@@ -169,13 +144,29 @@ func withWorkerOverride(name string, src []byte) Option {
 	}
 }
 
+// withFSNames lets tests isolate compute.RegisterFS registrations without
+// wrapping os.DirFS in a custom fs.FS (preserving core-ui/compute's os.Root
+// kernel confinement).
+func withFSNames(runtimeName, modelsName string) Option {
+	return func(p *Plugin) {
+		if runtimeName != "" {
+			p.runtimeFSName = runtimeName
+		}
+		if modelsName != "" {
+			p.modelsFSName = modelsName
+		}
+	}
+}
+
 // New constructs a [Plugin] with the given options.
 func New(opts ...Option) *Plugin {
 	p := &Plugin{
-		capabilities: DefaultCapabilities(),
-		model:        DefaultModel,
-		workerName:   WorkerName,
-		workerJS:     whisperWorkerJS,
+		capabilities:  DefaultCapabilities(),
+		model:         DefaultModel,
+		workerName:    WorkerName,
+		workerJS:      whisperWorkerJS,
+		runtimeFSName: RuntimeFSName,
+		modelsFSName:  ModelsFSName,
 	}
 	for _, opt := range opts {
 		if opt != nil {
@@ -196,11 +187,14 @@ func (p *Plugin) Capabilities() []string {
 	return append([]string{}, p.capabilities...)
 }
 
-// Manifest describes this plugin's capabilities and host requirements
-// (including permissions-policy:microphone).
+// Manifest describes this plugin's worker entry, CSP, capabilities, and host
+// requirements (including permissions-policy:microphone).
 func (p *Plugin) Manifest() pluginhost.Manifest {
 	return pluginhost.Manifest{
+		Entry:            "/__gofastr/compute/" + p.workerName + ".js",
 		Title:            "Speech-to-text dictation",
+		Schema:           "speech-v1",
+		CSP:              []string{"'wasm-unsafe-eval'"},
 		Capabilities:     p.Capabilities(),
 		HostRequirements: []string{"permissions-policy:microphone"},
 	}
@@ -213,23 +207,40 @@ func (p *Plugin) DataBlockJSON() ([]byte, error) {
 		Worker: p.workerName,
 		Model:  p.model,
 		Config: dictateWorkerConf{
-			RuntimeBase: "/__gofastr/compute/" + RuntimeFSName + "/",
-			ModelsBase:  "/__gofastr/compute/" + ModelsFSName + "/",
+			RuntimeBase: "/__gofastr/compute/" + p.runtimeFSName + "/",
+			ModelsBase:  "/__gofastr/compute/" + p.modelsFSName + "/",
 			Language:    p.language,
 		},
 	}
 	return json.Marshal(blk)
 }
 
+func validModelName(name string) bool {
+	if name == "" || name == "." || name == ".." {
+		return false
+	}
+	for i := 0; i < len(name); i++ {
+		c := name[i]
+		if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '.' || c == '_' || c == '-') {
+			return false
+		}
+	}
+	return true
+}
+
 // Init implements [framework.Plugin]. It registers the Whisper ES module
-// worker and asset filesystems with core-ui/compute, publishes the
-// #gofastr-dictate data block, and optionally mounts the demo page.
+// worker and raw asset filesystems directly with core-ui/compute (preserving
+// os.Root kernel confinement for os.DirFS trees), publishes the
+// #gofastr-dictate data block, and optionally mounts the UIHost demo page.
 func (p *Plugin) Init(app *framework.App) error {
 	if p.models == nil {
 		return errors.New("speech: WithModels(fs.FS) is required")
 	}
 	if p.runtime == nil && p.workerName == WorkerName {
 		return errors.New("speech: WithRuntime(fs.FS) is required for the Whisper worker")
+	}
+	if !validModelName(p.model) {
+		return fmt.Errorf("speech: invalid model name %q", p.model)
 	}
 
 	raw, err := p.DataBlockJSON()
@@ -241,13 +252,13 @@ func (p *Plugin) Init(app *framework.App) error {
 		Module:  true,
 		Timeout: compute.NoTimeout,
 	})
-	activeRuntimeFS.set(p.runtime)
-	activeModelsFS.set(p.models)
-	activeDataBlock.Store(&raw)
+	if p.runtime != nil {
+		compute.RegisterFS(p.runtimeFSName, p.runtime)
+	}
+	compute.RegisterFS(p.modelsFSName, p.models)
 
-	registerOnce.Do(func() {
-		compute.RegisterFS(RuntimeFSName, activeRuntimeFS)
-		compute.RegisterFS(ModelsFSName, activeModelsFS)
+	activeDataBlock.Store(&raw)
+	dataBlockOnce.Do(func() {
 		registry.RegisterDataBlock("gofastr-dictate", func() []byte {
 			ptr := activeDataBlock.Load()
 			if ptr == nil {
@@ -258,10 +269,10 @@ func (p *Plugin) Init(app *framework.App) error {
 	})
 
 	if p.withDemoPage && app != nil && app.Router() != nil {
-		app.Router().Get(DemoURL, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			w.Header().Set("Permissions-Policy", "geolocation=(), microphone=(self), camera=()")
-			render.RespondHTML(w, p.renderDemo())
-		}))
+		demoApp := coreapp.NewApp("Speech Dictation Demo")
+		demoApp.RegisterScreen(coreapp.NewScreen(DemoURL, demoScreen{body: p.renderDemo}).WithTitle("Speech Dictation Demo"), nil)
+		demoHost := uihost.New(demoApp)
+		app.Router().Get(DemoURL, demoHost.PageHandler(DemoURL))
 	}
 	return nil
 }

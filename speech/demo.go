@@ -1,11 +1,20 @@
 package speech
 
 import (
+	"github.com/DonaldMurillo/gofastr/core-ui/component"
 	"github.com/DonaldMurillo/gofastr/core-ui/html"
 	"github.com/DonaldMurillo/gofastr/core/render"
 	"github.com/DonaldMurillo/gofastr/framework/ui"
 	"github.com/DonaldMurillo/gofastr/framework/ui/icons"
 )
+
+type demoScreen struct {
+	body func() render.HTML
+}
+
+func (s demoScreen) Render() render.HTML { return s.body() }
+
+var _ component.Component = demoScreen{}
 
 // DemoView returns the dictation demo UI using standard framework/ui fields
 // and buttons (zero bespoke CSS). Apps using uihost can mount it directly as a

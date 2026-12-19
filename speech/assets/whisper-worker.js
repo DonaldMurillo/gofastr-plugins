@@ -11,75 +11,100 @@
 // Runs strictly same-origin with single-threaded WASM (no COEP, no WebGPU
 // requirement, no blob-cached WASM factories under strict CSP).
 
-let transformersMod = null;
-let loadedRuntimeBase = '';
-const pipelines = new Map();
+const COMPUTE_BASE_RE = /^\/__gofastr\/compute\/[A-Za-z0-9._-]+\/?$/;
+const MODEL_NAME_RE = /^[A-Za-z0-9._-]+$/;
 
-async function loadTransformers(runtimeBase) {
-  if (transformersMod && loadedRuntimeBase === runtimeBase) {
-    return transformersMod;
+const transformersLoads = new Map();
+const pipelines = new Map();
+let pipelineInitChain = Promise.resolve();
+
+function normalizeComputeBase(raw, label) {
+  if (typeof raw !== 'string' || !COMPUTE_BASE_RE.test(raw) || raw.includes('..')) {
+    throw new Error('speech-whisper: invalid ' + label);
   }
-  const base = runtimeBase.endsWith('/') ? runtimeBase : runtimeBase + '/';
-  const mod = await import(base + 'transformers.web.min.js');
-  const { env } = mod;
-  env.allowRemoteModels = false;
-  env.allowLocalModels = true;
-  env.useBrowserCache = false;
-  // Keep WASM factory imports on the same-origin /__gofastr/compute/ URL
-  // rather than creating blob: URLs that strict worker CSP blocks.
-  env.useWasmCache = false;
-  if (env.backends && env.backends.onnx && env.backends.onnx.wasm) {
-    env.backends.onnx.wasm.wasmPaths = {
-      mjs: base + 'ort-wasm-simd-threaded.mjs',
-      wasm: base + 'ort-wasm-simd-threaded.wasm',
-    };
-    env.backends.onnx.wasm.numThreads = 1;
-    env.backends.onnx.wasm.proxy = false;
-  }
-  transformersMod = mod;
-  loadedRuntimeBase = runtimeBase;
-  return mod;
+  return raw.endsWith('/') ? raw : raw + '/';
 }
 
-async function getPipeline(id, model, config) {
-  const runtimeBase = config && config.runtimeBase;
-  const modelsBase = config && config.modelsBase;
-  if (!runtimeBase) {
-    throw new Error('speech-whisper: missing config.runtimeBase');
+function validateModel(raw) {
+  if (typeof raw !== 'string' || !MODEL_NAME_RE.test(raw) || raw === '.' || raw === '..') {
+    throw new Error('speech-whisper: invalid model name');
   }
-  if (!modelsBase) {
-    throw new Error('speech-whisper: missing config.modelsBase');
+  return raw;
+}
+
+function loadTransformers(runtimeBase) {
+  const base = normalizeComputeBase(runtimeBase, 'config.runtimeBase');
+  if (transformersLoads.has(base)) {
+    return transformersLoads.get(base);
   }
-  const key = modelsBase + '\0' + model;
+  const loadPromise = (async () => {
+    const mod = await import(base + 'transformers.web.min.js');
+    const { env } = mod;
+    env.allowRemoteModels = false;
+    env.allowLocalModels = true;
+    env.useBrowserCache = false;
+    // Keep WASM factory imports on the same-origin /__gofastr/compute/ URL
+    // rather than creating blob: URLs that strict worker CSP blocks.
+    env.useWasmCache = false;
+    if (env.backends && env.backends.onnx && env.backends.onnx.wasm) {
+      env.backends.onnx.wasm.wasmPaths = {
+        mjs: base + 'ort-wasm-simd-threaded.mjs',
+        wasm: base + 'ort-wasm-simd-threaded.wasm',
+      };
+      env.backends.onnx.wasm.numThreads = 1;
+      env.backends.onnx.wasm.proxy = false;
+    }
+    return mod;
+  })();
+  transformersLoads.set(base, loadPromise);
+  loadPromise.catch(() => {
+    if (transformersLoads.get(base) === loadPromise) {
+      transformersLoads.delete(base);
+    }
+  });
+  return loadPromise;
+}
+
+function getPipeline(id, model, config) {
+  const runtimeBase = normalizeComputeBase(config && config.runtimeBase, 'config.runtimeBase');
+  const modelsBase = normalizeComputeBase(config && config.modelsBase, 'config.modelsBase');
+  const cleanModel = validateModel(model);
+  const key = runtimeBase + '\0' + modelsBase + '\0' + cleanModel;
   if (pipelines.has(key)) {
     return pipelines.get(key);
   }
-  const mod = await loadTransformers(runtimeBase);
-  mod.env.localModelPath = modelsBase.endsWith('/') ? modelsBase : modelsBase + '/';
-
-  const pipePromise = mod.pipeline('automatic-speech-recognition', model, {
-    device: 'wasm',
-    dtype: 'q8',
-    local_files_only: true,
-    progress_callback: (info) => {
-      if (!info) return;
-      self.postMessage({
-        id,
-        progress: {
-          status: info.status || 'download',
-          file: info.file || '',
-          progress: typeof info.progress === 'number' ? Math.round(info.progress) : undefined,
+  // Insert the full initialization promise synchronously before any await so
+  // concurrent requests for the same key share one load, and serialize
+  // env.localModelPath mutations so distinct modelsBase values never race.
+  const initPromise = new Promise((resolve, reject) => {
+    pipelineInitChain = pipelineInitChain.then(async () => {
+      const mod = await loadTransformers(runtimeBase);
+      mod.env.localModelPath = modelsBase;
+      return await mod.pipeline('automatic-speech-recognition', cleanModel, {
+        device: 'wasm',
+        dtype: 'q8',
+        local_files_only: true,
+        progress_callback: (info) => {
+          if (!info) return;
+          self.postMessage({
+            id,
+            progress: {
+              status: info.status || 'download',
+              file: info.file || '',
+              progress: typeof info.progress === 'number' ? Math.round(info.progress) : undefined,
+            },
+          });
         },
       });
-    },
+    }).then(resolve, reject);
   });
-  pipelines.set(key, pipePromise);
-  try {
-    return await pipePromise;
-  } catch (err) {
-    pipelines.delete(key);
-    throw err;
-  }
+  pipelines.set(key, initPromise);
+  initPromise.catch(() => {
+    if (pipelines.get(key) === initPromise) {
+      pipelines.delete(key);
+    }
+  });
+  return initPromise;
 }
 
 self.onmessage = async (event) => {
@@ -90,10 +115,7 @@ self.onmessage = async (event) => {
   }
   try {
     const cfg = (payload && payload.config) || {};
-    const model = (payload && payload.model) || cfg.model || '';
-    if (!model) {
-      throw new Error('speech-whisper: no model configured');
-    }
+    const model = validateModel((payload && payload.model) || cfg.model || '');
     const audioBuf = payload && payload.audio;
     if (!(audioBuf instanceof ArrayBuffer) || audioBuf.byteLength === 0) {
       throw new Error('speech-whisper: empty audio buffer');

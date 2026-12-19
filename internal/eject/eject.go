@@ -317,7 +317,11 @@ func writeFileAtomic(o Options, f File) error {
 		tmp.Close()
 		return fmt.Errorf("eject: writing %s: %w", f.Rel, err)
 	}
-	if err := tmp.Chmod(0o644); err != nil {
+	mode := os.FileMode(0o644)
+	if strings.HasSuffix(f.Rel, ".sh") {
+		mode = 0o755
+	}
+	if err := tmp.Chmod(mode); err != nil {
 		tmp.Close()
 		return fmt.Errorf("eject: chmod %s: %w", f.Rel, err)
 	}
