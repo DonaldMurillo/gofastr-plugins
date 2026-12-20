@@ -83,14 +83,15 @@ lookup_manifest_sha() {
   awk -v target="$rel" '$2 == target || $2 == ("*" target) { print $1; exit }' "$manifest"
 }
 
-mkdir -p "$MODELS_DIR"
-STAGE="$(mktemp -d "${MODELS_DIR}/.${MODEL}.stage.XXXXXX")"
+mkdir -p "${DEST}/onnx"
+TMP_DIR="$(mktemp -d)"
+STAGE_TAG=".gofastr-stage.$$"
 cleanup() {
-  if [ -n "${STAGE:-}" ] && [ -e "$STAGE" ]; then
-    rm -rf "$STAGE"
-  fi
+  rm -rf "$TMP_DIR"
+  rm -f "${DEST}/."*"${STAGE_TAG}" "${DEST}/onnx/."*"${STAGE_TAG}"
 }
 trap cleanup EXIT INT TERM
+STAGE="${TMP_DIR}/${MODEL}"
 mkdir -p "${STAGE}/onnx"
 
 VERIFIED=0
@@ -134,22 +135,31 @@ for f in $FILES; do
   fi
 done
 
-BACKUP_DIR=""
-if [ -e "$DEST" ]; then
-  BACKUP_DIR="${MODELS_DIR}/.${MODEL}.prev.$$"
-  rm -rf "$BACKUP_DIR"
-  mv "$DEST" "$BACKUP_DIR"
-fi
-if ! mv "$STAGE" "$DEST"; then
-  if [ -n "$BACKUP_DIR" ] && [ -e "$BACKUP_DIR" ]; then
-    mv "$BACKUP_DIR" "$DEST" || true
+# Stage all verified files onto the destination filesystem with world-readable
+# permissions first, then publish each file via an atomic same-filesystem rename
+# so live files are never truncated, unrelated files are preserved, and there is
+# no missing-directory window.
+for f in $FILES; do
+  dir="$(dirname "$f")"
+  base="$(basename "$f")"
+  if [ "$dir" = "." ]; then
+    tmp_dst="${DEST}/.${base}${STAGE_TAG}"
+  else
+    tmp_dst="${DEST}/${dir}/.${base}${STAGE_TAG}"
   fi
-  exit 1
-fi
-STAGE=""
-if [ -n "$BACKUP_DIR" ] && [ -e "$BACKUP_DIR" ]; then
-  rm -rf "$BACKUP_DIR"
-fi
+  cp "${STAGE}/${f}" "$tmp_dst"
+  chmod 0644 "$tmp_dst"
+done
+
+for f in $FILES; do
+  dir="$(dirname "$f")"
+  base="$(basename "$f")"
+  if [ "$dir" = "." ]; then
+    mv -f "${DEST}/.${base}${STAGE_TAG}" "${DEST}/${f}"
+  else
+    mv -f "${DEST}/${dir}/.${base}${STAGE_TAG}" "${DEST}/${f}"
+  fi
+done
 
 if [ "$VERIFIED" -eq 1 ]; then
   echo "Model verified (SHA-256) and installed to ${DEST}:"
