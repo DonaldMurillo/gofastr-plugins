@@ -137,6 +137,15 @@ jobs:
           echo "pinned in go.mod:       $pinned"
           if [ "$latest" = "$pinned" ]; then
             echo "already on the latest release"
+          elif python3 -c '
+          import re, sys
+          def key(v):
+              m = re.match(r"^v(\d+)\.(\d+)\.(\d+)(?:-(.+))?$", v)
+              if not m: return (0, 0, 0, 0, "")
+              return (int(m.group(1)), int(m.group(2)), int(m.group(3)), 0 if m.group(4) else 1, m.group(4) or "")
+          sys.exit(0 if key(sys.argv[1]) > key(sys.argv[2]) else 1)
+          ' "$pinned" "$latest"; then
+            echo "::notice::go.mod pins $pinned which is ahead of latest release $latest; skipping downgrade"
           else
             echo "::notice::gofastr $latest is available; go.mod pins $pinned"
             go get "github.com/DonaldMurillo/gofastr@$latest"

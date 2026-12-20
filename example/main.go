@@ -16,6 +16,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"io/fs"
 	"log"
 	"log/slog"
 	"net"
@@ -23,6 +24,7 @@ import (
 	"os"
 	"strings"
 	"sync"
+	"testing/fstest"
 
 	"github.com/DonaldMurillo/gofastr-plugins/calendar"
 	"github.com/DonaldMurillo/gofastr-plugins/chart"
@@ -38,11 +40,15 @@ import (
 	"github.com/DonaldMurillo/gofastr-plugins/pluginhost"
 	"github.com/DonaldMurillo/gofastr-plugins/richtext"
 	"github.com/DonaldMurillo/gofastr-plugins/scanner"
+	"github.com/DonaldMurillo/gofastr-plugins/speech"
 	"github.com/DonaldMurillo/gofastr-plugins/sqlnotebook"
 	"github.com/DonaldMurillo/gofastr-plugins/tour"
 	"github.com/DonaldMurillo/gofastr-plugins/whiteboard"
+	coreapp "github.com/DonaldMurillo/gofastr/core-ui/app"
 	"github.com/DonaldMurillo/gofastr/core/middleware"
 	"github.com/DonaldMurillo/gofastr/framework"
+	"github.com/DonaldMurillo/gofastr/framework/ui/theme"
+	"github.com/DonaldMurillo/gofastr/framework/uihost"
 )
 
 // newApp builds the example application with every plugin mounted. It is shared
@@ -290,6 +296,17 @@ func newApp() (*framework.App, error) {
 		whiteboard.WithRoomHub(wbHub.Subscribe, wbHub.Publish),
 	))
 
+	// On-device Whisper speech-to-text dictation over core-ui/compute. Uses
+	// local fetched Whisper assets when GOFASTR_SPEECH_RUNTIME_DIR and
+	// GOFASTR_SPEECH_MODEL_DIR are set; otherwise mounts a tiny in-memory demo
+	// runtime so /speech boots and renders cleanly without 100 MB weights in git.
+	speechRuntime, speechModels := demoSpeechAssets()
+	app.RegisterPlugin(speech.New(
+		speech.WithRuntime(speechRuntime),
+		speech.WithModels(speechModels),
+		speech.WithDemoPage(),
+	))
+
 	if err := app.InitPlugins(); err != nil {
 		return nil, err
 	}
@@ -305,6 +322,12 @@ func newApp() (*framework.App, error) {
 	registerRecipePages(app.Router())
 	registerDemoExportRoute(app.Router())
 	registerDemoLogControlRoute(app.Router())
+	registerLocalAIDemo(app.Router(), speechRuntime, speechModels)
+
+	// Mount a minimal UIHost with the adaptive framework/ui theme so
+	// /__gofastr/app.css, /__gofastr/runtime.js, /__gofastr/runtime/{name},
+	// /__gofastr/compute/{path...}, and kit CSS are served for /speech.
+	uihost.New(coreapp.NewApp("gofastr-plugins-example").WithTheme(theme.Default(theme.Overrides{}))).Mount(app.Router())
 
 	// Report any plugin whose declared host-page requirement this app has not
 	// met. It logs and never fails, by upstream's design: a plugin must not be
@@ -321,16 +344,47 @@ func newApp() (*framework.App, error) {
 // and TestExamplePolicySatisfiesEveryDeclaredHostRequirement read the SAME
 // string the app serves. Two copies would let the test pass while the app
 // shipped a policy that denies the camera.
-const examplePermissionsPolicy = "geolocation=(), microphone=(), camera=(self)"
+const examplePermissionsPolicy = "geolocation=(), microphone=(self), camera=(self)"
 
 // hostRequirementModules lists the plugins this app mounts that declare a
 // host-page requirement. Kept beside the registrations above rather than
 // derived, because framework.App exposes no module list to walk.
 func hostRequirementModules() []pluginhost.ClientModule {
+	sm := speech.New().Manifest()
 	return []pluginhost.ClientModule{
 		{Name: scanner.Name, Manifest: scanner.New().Manifest()},
+		{
+			Name: speech.Name,
+			Manifest: pluginhost.Manifest{
+				Entry:            sm.Entry,
+				Title:            sm.Title,
+				Schema:           sm.Schema,
+				CSP:              sm.CSP,
+				Capabilities:     sm.Capabilities,
+				HostRequirements: sm.HostRequirements,
+			},
+		},
 	}
 }
+
+func demoSpeechAssets() (rtFS, mdFS fs.FS) {
+	if rt := os.Getenv("GOFASTR_SPEECH_RUNTIME_DIR"); rt != "" {
+		rtFS = os.DirFS(rt)
+	} else {
+		rtFS = demoSpeechRuntimeFS
+	}
+	if md := os.Getenv("GOFASTR_SPEECH_MODEL_DIR"); md != "" {
+		mdFS = os.DirFS(md)
+	} else {
+		mdFS = demoSpeechModelsFS
+	}
+	return rtFS, mdFS
+}
+
+var (
+	demoSpeechRuntimeFS = fstest.MapFS{}
+	demoSpeechModelsFS  = fstest.MapFS{}
+)
 
 // demoPlaces is the fixed dataset behind the geomap search box in this example.
 // It is deliberately tiny and offline — see the WithGeocoder call above.

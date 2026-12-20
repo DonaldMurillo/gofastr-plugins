@@ -25,7 +25,7 @@ func TestFullEditorBlocks(t *testing.T) {
 	ctx, cancel := newChrome(t)
 	defer cancel()
 
-	if err := chromedp.Run(ctx, chromedp.Navigate(srv.URL+"/richtext")); err != nil {
+	if err := chromedp.Do(ctx, chromedp.Navigate(srv.URL+"/richtext")); err != nil {
 		t.Fatalf("navigate: %v", err)
 	}
 	if !pollTrue(ctx, `!!(document.querySelector('iframe') && document.querySelector('iframe').__richtextReady === true)`, 10*time.Second) {
@@ -36,7 +36,7 @@ func TestFullEditorBlocks(t *testing.T) {
 	// Aim low: the rules only fire at the start of a line, so land on the
 	// trailing empty paragraph rather than inside existing text.
 	xy := editorClickXYFrac(ctx, t, 0.7)
-	if err := chromedp.Run(ctx,
+	if err := chromedp.Do(ctx,
 		chromedp.MouseClickXY(xy[0], xy[1]),
 		chromedp.Sleep(150*time.Millisecond),
 		chromedp.KeyEvent("# Big Heading"),
@@ -50,11 +50,10 @@ func TestFullEditorBlocks(t *testing.T) {
 	}
 
 	// Read the canonical block-JSON the broker mirrored into the host form.
-	var jsonVal string
 	if !pollTrue(ctx, `(document.querySelector('input[name=body_json]')||{}).value && document.querySelector('input[name=body_json]').value.length > 20`, 4*time.Second) {
 		t.Fatal("body_json never populated from the editor")
 	}
-	_ = chromedp.Run(ctx, chromedp.Evaluate(`document.querySelector('input[name=body_json]').value`, &jsonVal))
+	jsonVal, _ := chromedp.Run(ctx, chromedp.Evaluate[string](`document.querySelector('input[name=body_json]').value`))
 
 	// The doc JSON must contain real structural node types produced by the input
 	// rules — proving the full schema (not just paragraphs) crosses the boundary.
@@ -64,8 +63,7 @@ func TestFullEditorBlocks(t *testing.T) {
 		}
 	}
 	// And the markdown export should carry the heading marker + list bullets.
-	var md string
-	_ = chromedp.Run(ctx, chromedp.Evaluate(`(document.querySelector('input[name=body_md]')||{}).value||''`, &md))
+	md, _ := chromedp.Run(ctx, chromedp.Evaluate[string](`(document.querySelector('input[name=body_md]')||{}).value||''`))
 	if !strings.Contains(md, "# Big Heading") || !strings.Contains(md, "first item") {
 		t.Errorf("markdown export missing heading/list: %q", truncate(md, 300))
 	}

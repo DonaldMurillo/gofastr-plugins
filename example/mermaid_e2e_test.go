@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/chromedp/cdproto/cdp"
 	"github.com/chromedp/cdproto/runtime"
 	"github.com/chromedp/chromedp"
 )
@@ -31,7 +32,7 @@ func TestMermaidCanary(t *testing.T) {
 	// here and fail the canary.
 	var mu sync.Mutex
 	var errs []string
-	chromedp.ListenTarget(ctx, func(ev any) {
+	if err := chromedp.Listen(ctx, func(ev any) {
 		if e, ok := ev.(*runtime.EventConsoleAPICalled); ok && e.Type == "error" {
 			var s string
 			for _, a := range e.Args {
@@ -45,10 +46,14 @@ func TestMermaidCanary(t *testing.T) {
 			errs = append(errs, s)
 			mu.Unlock()
 		}
-	})
-	_ = chromedp.Run(ctx, runtime.Enable())
+	}); err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	if _, err := chromedp.Call(ctx, runtime.Enable, cdp.Empty{}); err != nil {
+		t.Fatalf("runtime.Enable: %v", err)
+	}
 
-	if err := chromedp.Run(ctx, chromedp.Navigate(srv.URL+"/mermaid")); err != nil {
+	if err := chromedp.Do(ctx, chromedp.Navigate(srv.URL+"/mermaid")); err != nil {
 		t.Fatalf("navigate: %v", err)
 	}
 	if !pollTrue(ctx, `!!(document.querySelector('iframe') && document.querySelector('iframe').__pluginReady === true)`, 12*time.Second) {
@@ -56,8 +61,10 @@ func TestMermaidCanary(t *testing.T) {
 	}
 
 	// Isolation: same opaque-origin sandbox guarantee as the editor.
-	var sandbox string
-	_ = chromedp.Run(ctx, chromedp.Evaluate(`document.querySelector('iframe').getAttribute('sandbox')`, &sandbox))
+	sandbox, err := chromedp.Run(ctx, chromedp.Evaluate[string](`document.querySelector('iframe').getAttribute('sandbox')`))
+	if err != nil {
+		t.Fatalf("read sandbox: %v", err)
+	}
 	if sandbox != "allow-scripts" {
 		t.Errorf("mermaid sandbox=%q, want exactly \"allow-scripts\"", sandbox)
 	}
@@ -65,15 +72,17 @@ func TestMermaidCanary(t *testing.T) {
 	// Type a diagram and confirm it renders (the frame auto-sizes to the SVG, so
 	// the iframe height grows past the initial min-height).
 	var xy []float64
-	_ = evalJSON(ctx, `(()=>{const r=document.querySelector('iframe').getBoundingClientRect();return [r.x+r.width/2, r.y+40];})()`, &xy)
-	if len(xy) == 2 {
-		_ = chromedp.Run(ctx,
-			chromedp.MouseClickXY(xy[0], xy[1]),
-			chromedp.Sleep(150*time.Millisecond),
-			// Select-all + replace with a fresh diagram, then let it render.
-			chromedp.KeyEvent("\n\ngraph LR\n  A-->B-->C\n  A-->C\n"),
-			chromedp.Sleep(1500*time.Millisecond),
-		)
+	if err := evalJSON(ctx, `(()=>{const r=document.querySelector('iframe').getBoundingClientRect();return [r.x+r.width/2, r.y+40];})()`, &xy); err != nil || len(xy) != 2 {
+		t.Fatalf("mermaid iframe rect: %v (xy=%v)", err, xy)
+	}
+	if err := chromedp.Do(ctx,
+		chromedp.MouseClickXY(xy[0], xy[1]),
+		chromedp.Sleep(150*time.Millisecond),
+		// Select-all + replace with a fresh diagram, then let it render.
+		chromedp.KeyEvent("\n\ngraph LR\n  A-->B-->C\n  A-->C\n"),
+		chromedp.Sleep(1500*time.Millisecond),
+	); err != nil {
+		t.Fatalf("mermaid interaction: %v", err)
 	}
 
 	// The canary's core claim: NO eval / CSP-security errors from the frame.

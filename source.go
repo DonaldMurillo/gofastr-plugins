@@ -192,6 +192,9 @@ const ModulePath = "github.com/DonaldMurillo/gofastr-plugins"
 //go:embed whiteboard/js/tsconfig.json
 //go:embed whiteboard/js/src
 //go:embed whiteboard/js/frame
+//go:embed speech/*.go
+//go:embed speech/assets
+//go:embed speech/scripts
 var bundled embed.FS
 
 //go:embed plugins.json

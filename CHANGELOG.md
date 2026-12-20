@@ -4,6 +4,16 @@ All notable changes to gofastr-plugins. Follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versions are
 `0.x-phase` until the platform API stabilises.
 
+### Added — speech plugin (unreleased)
+
+- **`speech` plugin (on-device Whisper dictation):** adds `speech` built on
+  GoFastr's `core-ui/compute` ES module worker + `RegisterFS` primitives and
+  `framework/ui`'s built-in `dictate` behaviour (`ui.TextField` / `ui.TextArea`
+  `Dictate: true`, `#gofastr-dictate` data block, zero bespoke CSS). Runs
+  Transformers.js + ONNX Runtime Web strictly same-origin under CSP with
+  single-threaded WASM, plus reproducible `speech/scripts/fetch-runtime.sh` and
+  `speech/scripts/fetch-model.sh` fetchers.
+
 ### Changed — gofastr v0.97.0 (2026-11-20)
 
 Sixteen tags since v0.86.0, patch releases included. Most of the work is

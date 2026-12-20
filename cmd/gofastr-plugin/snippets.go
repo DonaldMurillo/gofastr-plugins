@@ -29,7 +29,7 @@ type guidance struct {
 // guidanceFor builds the post-add guidance for one plugin. destImport is the
 // consumer import path the rewrite produced (<module>/<dir>/<pkgDir>);
 // ejectedFrom is the version stamp for the docs link.
-func guidanceFor(name, pkgDir, destImport, ejectedFrom, docsPath string) guidance {
+func guidanceFor(name, pkgDir, planDir, destImport, ejectedFrom, docsPath string) guidance {
 	// Every plugin's constructor is New and every plugin has WithDemoPage, so
 	// the mount call is uniform. pkgDir is the Go package name (the directory),
 	// which for geomap is "geomap" even though the registry name is "map".
@@ -57,6 +57,22 @@ func guidanceFor(name, pkgDir, destImport, ejectedFrom, docsPath string) guidanc
 	case "tour":
 		g.note = "Runs trusted in the host page (not sandboxed) so it can spotlight real DOM " +
 			"elements. Register tours server-side with tour.WithTour(id, steps)."
+	case "speech":
+		g.snippet = fmt.Sprintf(
+			"import (\n\t\"os\"\n\n\t%q\n)\n\n"+
+				"app.RegisterPlugin(%s.New(\n"+
+				"\t%s.WithRuntime(os.DirFS(\"./speech-runtime\")),\n"+
+				"\t%s.WithModels(os.DirFS(\"./speech-models\")),\n"+
+				"\t%s.WithDemoPage(),\n"+
+				"))",
+			destImport, pkgDir, pkgDir, pkgDir, pkgDir,
+		)
+		g.note = fmt.Sprintf(
+			"Fetch the pinned Whisper runtime and model once via %s/scripts/fetch-runtime.sh and "+
+				"%s/scripts/fetch-model.sh, allow microphone=(self) via framework.WithSecurityHeaders, "+
+				"and ensure your app mounts uihost to serve /__gofastr/* assets.",
+			planDir, planDir,
+		)
 	}
 
 	if docsPath != "" {

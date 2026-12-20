@@ -167,7 +167,7 @@ func printApplied(name string, plan *eject.Plan, p registry.Plugin, o eject.Opti
 	fmt.Printf("ejected %s  →  %s  (%d created, %d updated, %d unchanged)\n",
 		name, plan.Dir, created, updated, unchanged)
 
-	g := guidanceFor(name, pkgDir, destImport, cliVer, p.Docs)
+	g := guidanceFor(name, pkgDir, plan.Dir, destImport, cliVer, p.Docs)
 	fmt.Println("  mount:")
 	for _, line := range strings.Split(g.snippet, "\n") {
 		if line == "" {
@@ -198,7 +198,7 @@ func printApplied(name string, plan *eject.Plan, p registry.Plugin, o eject.Opti
 		fmt.Printf("    go get github.com/DonaldMurillo/gofastr@%s\n", v)
 	}
 	fmt.Println("    go mod tidy")
-	if o.WithJS {
+	if o.WithJS && hasJSPackageJSON(plan) {
 		// Only needed to REBUILD the bundle. assets/ ships prebuilt and go:embed
 		// serves it, so a plugin nobody intends to modify needs no Node at all —
 		// saying so here stops a consumer installing a toolchain for nothing.
@@ -207,6 +207,16 @@ func printApplied(name string, plan *eject.Plan, p registry.Plugin, o eject.Opti
 	if g.docsURL != "" {
 		fmt.Printf("  docs: %s\n", g.docsURL)
 	}
+}
+
+func hasJSPackageJSON(plan *eject.Plan) bool {
+	want := path.Join(plan.Dir, "js", "package.json")
+	for _, f := range plan.Files {
+		if f.Rel == want {
+			return true
+		}
+	}
+	return false
 }
 
 func plural(n int) string {
