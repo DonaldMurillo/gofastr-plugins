@@ -245,12 +245,14 @@ func TestWhisperWorkerContractE2E(t *testing.T) {
 
 	runtimeFS := fstest.MapFS{
 		"transformers.web.min.js":     {Data: []byte(mockTransformersJS)},
+		"ort.webgpu.bundle.min.mjs":   {Data: []byte("export default {};")},
 		"ort-wasm-simd-threaded.mjs":  {Data: []byte("export default {};")},
 		"ort-wasm-simd-threaded.wasm": {Data: []byte("\x00asm\x01\x00\x00\x00")},
 	}
 	modelsFS := fstest.MapFS{
-		"whisper-base/config.json":                       {Data: []byte(`{"tag":"real-worker"}`)},
-		"whisper-base/onnx/encoder_model_quantized.onnx": {Data: []byte("stub")},
+		"whisper-base/config.json":                              {Data: []byte(`{"tag":"real-worker"}`)},
+		"whisper-base/onnx/encoder_model_quantized.onnx":        {Data: []byte("stub")},
+		"whisper-base/onnx/decoder_model_merged_quantized.onnx": {Data: []byte("stub")},
 	}
 
 	app := framework.NewApp(
@@ -526,12 +528,14 @@ func TestWhisperWorkerStaticExportWithBasePathE2E(t *testing.T) {
 	resetPluginStateForTest(t)
 	rtFS := fstest.MapFS{
 		"transformers.web.min.js":     {Data: []byte(mockTransformersJS)},
+		"ort.webgpu.bundle.min.mjs":   {Data: []byte("export default {};")},
 		"ort-wasm-simd-threaded.mjs":  {Data: []byte("export default {};")},
 		"ort-wasm-simd-threaded.wasm": {Data: []byte("\x00asm\x01\x00\x00\x00")},
 	}
 	mdFS := fstest.MapFS{
-		"whisper-tiny.en/config.json":                       {Data: []byte(`{"tag":"docs-base"}`)},
-		"whisper-tiny.en/onnx/encoder_model_quantized.onnx": {Data: []byte("stub")},
+		"whisper-tiny.en/config.json":                              {Data: []byte(`{"tag":"docs-base"}`)},
+		"whisper-tiny.en/onnx/encoder_model_quantized.onnx":        {Data: []byte("stub")},
+		"whisper-tiny.en/onnx/decoder_model_merged_quantized.onnx": {Data: []byte("stub")},
 	}
 	p := New(
 		WithRuntime(rtFS),

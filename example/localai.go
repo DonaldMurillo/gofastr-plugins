@@ -527,6 +527,7 @@ func registerLocalAIDemo(r *router.Router, speechRuntime, speechModels fs.FS) {
 	compute.RegisterFS("cactus-models", cactusModels)
 
 	hasSpeechRT := hasFSFile(speechRuntime, "transformers.web.min.js") &&
+		hasFSFile(speechRuntime, "ort.webgpu.bundle.min.mjs") &&
 		hasFSFile(speechRuntime, "ort-wasm-simd-threaded.mjs") &&
 		hasFSFile(speechRuntime, "ort-wasm-simd-threaded.wasm")
 	hasCactusRT := hasFSFile(cactusRuntime, "cactus.js") && hasFSFile(cactusRuntime, "cactus.wasm")
@@ -535,7 +536,10 @@ func registerLocalAIDemo(r *router.Router, speechRuntime, speechModels fs.FS) {
 		Mirage:  hasCactusRT && hasFSFile(cactusModels, "mirage.cact"),
 		Whistle: hasCactusRT && hasFSFile(cactusModels, "whistle.cact"),
 		Needle:  hasCactusRT && hasFSFile(cactusModels, "needle3.cact"),
-		Whisper: hasSpeechRT && hasFSFile(speechModels, speech.DefaultModel+"/config.json") && hasFSFile(speechModels, speech.DefaultModel+"/onnx/encoder_model_quantized.onnx"),
+		Whisper: hasSpeechRT &&
+			hasFSFile(speechModels, speech.DefaultModel+"/config.json") &&
+			hasFSFile(speechModels, speech.DefaultModel+"/onnx/encoder_model_quantized.onnx") &&
+			hasFSFile(speechModels, speech.DefaultModel+"/onnx/decoder_model_merged_quantized.onnx"),
 	}
 
 	cfgBytes, err := json.Marshal(localAIConfig{
