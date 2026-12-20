@@ -3,12 +3,15 @@ package main
 import (
 	"embed"
 	"encoding/json"
+	"fmt"
 	"io/fs"
 	"net/http"
 	"os"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing/fstest"
+	"time"
 
 	"github.com/DonaldMurillo/gofastr-plugins/speech"
 	coreapp "github.com/DonaldMurillo/gofastr/core-ui/app"
@@ -17,6 +20,7 @@ import (
 	"github.com/DonaldMurillo/gofastr/core-ui/html"
 	"github.com/DonaldMurillo/gofastr/core-ui/registry"
 	"github.com/DonaldMurillo/gofastr/core-ui/style"
+	"github.com/DonaldMurillo/gofastr/core/middleware"
 	"github.com/DonaldMurillo/gofastr/core/render"
 	"github.com/DonaldMurillo/gofastr/core/router"
 	"github.com/DonaldMurillo/gofastr/framework/ui"
@@ -79,20 +83,77 @@ type localAISample struct {
 	SourceURL  string `json:"sourceUrl"`
 }
 
-type localAIConfig struct {
-	OnnxWorker   string            `json:"onnxWorker"`
-	OnnxModel    string            `json:"onnxModel"`
-	OnnxConfig   map[string]string `json:"onnxConfig"`
-	CactusWorker string            `json:"cactusWorker"`
-	CactusModel  string            `json:"cactusModel"`
-	NeedleModel  string            `json:"needleModel"`
-	CactusConfig map[string]string `json:"cactusConfig"`
-	Samples      []localAISample   `json:"samples"`
+type localAIAvailability struct {
+	Onnx    bool `json:"onnx"`
+	Mirage  bool `json:"mirage"`
+	Whistle bool `json:"whistle"`
+	Needle  bool `json:"needle"`
+	Whisper bool `json:"whisper"`
 }
 
-type localAIScreen struct{}
+type localAIConfig struct {
+	OnnxWorker   string              `json:"onnxWorker"`
+	OnnxModel    string              `json:"onnxModel"`
+	OnnxConfig   map[string]string   `json:"onnxConfig"`
+	CactusWorker string              `json:"cactusWorker"`
+	CactusModel  string              `json:"cactusModel"`
+	NeedleModel  string              `json:"needleModel"`
+	CactusConfig map[string]string   `json:"cactusConfig"`
+	Available    localAIAvailability `json:"available"`
+	Samples      []localAISample     `json:"samples"`
+}
 
-func (localAIScreen) Render() render.HTML {
+type localAIScreen struct {
+	avail localAIAvailability
+}
+
+func hasFSFile(fsys fs.FS, name string) bool {
+	if fsys == nil {
+		return false
+	}
+	info, err := fs.Stat(fsys, name)
+	return err == nil && !info.IsDir()
+}
+
+func (s localAIScreen) Render() render.HTML {
+	a := s.avail
+	var missing []string
+	if !a.Onnx {
+		missing = append(missing, "ONNX MobileNetV4 (GOFASTR_SPEECH_RUNTIME_DIR + GOFASTR_VISION_MODEL_DIR)")
+	}
+	if !a.Mirage || !a.Whistle || !a.Needle {
+		missing = append(missing, "Cactus WASM models (GOFASTR_CACTUS_RUNTIME_DIR + GOFASTR_CACTUS_MODEL_DIR)")
+	}
+	if !a.Whisper {
+		missing = append(missing, "Whisper speech (GOFASTR_SPEECH_RUNTIME_DIR + GOFASTR_SPEECH_MODEL_DIR)")
+	}
+	var setupNotice render.HTML
+	if len(missing) > 0 {
+		setupNotice = ui.Callout(ui.CalloutConfig{
+			Variant: ui.StatusInfo,
+			Title:   "Local model weights required",
+		}, html.Paragraph(html.TextConfig{},
+			render.Text("Unavailable engines stay disabled until their assets are mounted: "+strings.Join(missing, "; ")+"."),
+		))
+	}
+	onnxStatus := "Ready"
+	onnxBadge := "idle"
+	if !a.Onnx {
+		onnxStatus = "Set GOFASTR_SPEECH_RUNTIME_DIR and GOFASTR_VISION_MODEL_DIR"
+		onnxBadge = "unavailable"
+	}
+	mirageStatus := "Ready"
+	mirageBadge := "idle"
+	if !a.Mirage {
+		mirageStatus = "Set GOFASTR_CACTUS_RUNTIME_DIR and GOFASTR_CACTUS_MODEL_DIR"
+		mirageBadge = "unavailable"
+	}
+	needleStatus := "Ready"
+	needleBadge := "idle"
+	if !a.Needle {
+		needleStatus = "Set GOFASTR_CACTUS_RUNTIME_DIR and GOFASTR_CACTUS_MODEL_DIR"
+		needleBadge = "unavailable"
+	}
 	return ui.Container(ui.ContainerConfig{
 		Width: ui.ContainerPage,
 		Pad:   ui.ContainerPadPage,
@@ -126,6 +187,8 @@ func (localAIScreen) Render() render.HTML {
 				),
 			}),
 
+			setupNotice,
+
 			localAIStyle.WrapHTML(
 				html.Div(html.DivConfig{
 					ExtraAttrs: html.Attrs{
@@ -154,10 +217,11 @@ func (localAIScreen) Render() render.HTML {
 										}),
 										ui.Cluster(ui.ClusterConfig{Gap: ui.GapSM, Align: ui.AlignCenter},
 											ui.Button(ui.ButtonConfig{
-												ID:      "vision-run-both",
-												Label:   "Analyze image",
-												Icon:    icons.Play,
-												Variant: ui.ButtonPrimary,
+												ID:       "vision-run-both",
+												Label:    "Analyze image",
+												Icon:     icons.Play,
+												Variant:  ui.ButtonPrimary,
+												Disabled: !a.Onnx && !a.Mirage,
 											}),
 											ui.Button(ui.ButtonConfig{
 												ID:      "vision-sample-dog",
@@ -193,7 +257,7 @@ func (localAIScreen) Render() render.HTML {
 											ui.Cluster(ui.ClusterConfig{Justify: ui.JustifyBetween, Align: ui.AlignCenter},
 												ui.StatusBadge(ui.StatusBadgeConfig{
 													ID:      "onnx-state",
-													Label:   "idle",
+													Label:   onnxBadge,
 													Variant: ui.StatusNeutral,
 													Dot:     true,
 												}),
@@ -204,7 +268,7 @@ func (localAIScreen) Render() render.HTML {
 												ShowLabel:   true,
 												Value:       0,
 												Max:         100,
-												Description: "Ready",
+												Description: onnxStatus,
 											}),
 											ui.CodeBlock(ui.CodeBlockConfig{
 												ID:       "onnx-output",
@@ -224,7 +288,7 @@ func (localAIScreen) Render() render.HTML {
 											ui.Cluster(ui.ClusterConfig{Justify: ui.JustifyBetween, Align: ui.AlignCenter},
 												ui.StatusBadge(ui.StatusBadgeConfig{
 													ID:      "cactus-state",
-													Label:   "idle",
+													Label:   mirageBadge,
 													Variant: ui.StatusNeutral,
 													Dot:     true,
 												}),
@@ -235,7 +299,7 @@ func (localAIScreen) Render() render.HTML {
 												ShowLabel:   true,
 												Value:       0,
 												Max:         100,
-												Description: "Ready",
+												Description: mirageStatus,
 											}),
 											ui.CodeBlock(ui.CodeBlockConfig{
 												ID:       "cactus-output",
@@ -263,16 +327,17 @@ func (localAIScreen) Render() render.HTML {
 										Value:         "Check the weather in Tokyo and set a 5 minute pasta timer.",
 										Rows:          3,
 										Autogrow:      true,
-										Dictate:       true,
+										Dictate:       a.Whistle,
 										DictateWorker: "vision-cactus",
 										DictateModel:  "whistle.cact",
 									}),
 									ui.Cluster(ui.ClusterConfig{Gap: ui.GapSM, Align: ui.AlignCenter},
 										ui.Button(ui.ButtonConfig{
-											ID:      "needle-run",
-											Label:   "Run tools",
-											Icon:    icons.Play,
-											Variant: ui.ButtonPrimary,
+											ID:       "needle-run",
+											Label:    "Run tools",
+											Icon:     icons.Play,
+											Variant:  ui.ButtonPrimary,
+											Disabled: !a.Needle,
 										}),
 										ui.Button(ui.ButtonConfig{
 											ID:      "needle-preset-weather",
@@ -298,7 +363,7 @@ func (localAIScreen) Render() render.HTML {
 									ui.Cluster(ui.ClusterConfig{Justify: ui.JustifyBetween, Align: ui.AlignCenter},
 										ui.StatusBadge(ui.StatusBadgeConfig{
 											ID:      "needle-state",
-											Label:   "idle",
+											Label:   needleBadge,
 											Variant: ui.StatusNeutral,
 											Dot:     true,
 										}),
@@ -309,7 +374,7 @@ func (localAIScreen) Render() render.HTML {
 										ShowLabel:   true,
 										Value:       0,
 										Max:         100,
-										Description: "Ready",
+										Description: needleStatus,
 									}),
 									ui.CodeBlock(ui.CodeBlockConfig{
 										ID:       "needle-output",
@@ -339,6 +404,7 @@ func (localAIScreen) Render() render.HTML {
 							Rows:        3,
 							Autogrow:    true,
 							Dictate:     true,
+							Disabled:    !a.Whisper,
 						}),
 						ui.TextArea(ui.TextAreaConfig{
 							ID:            "localai-whistle",
@@ -350,6 +416,7 @@ func (localAIScreen) Render() render.HTML {
 							Dictate:       true,
 							DictateWorker: "vision-cactus",
 							DictateModel:  "whistle.cact",
+							Disabled:      !a.Whistle,
 						}),
 					),
 				),
@@ -371,6 +438,7 @@ func (localAIScreen) Render() render.HTML {
 								Autogrow:      true,
 								Dictate:       true,
 								DictateStatus: "none",
+								Disabled:      !a.Whisper,
 							}),
 							ui.Cluster(ui.ClusterConfig{
 								Justify: ui.JustifyBetween,
@@ -378,10 +446,11 @@ func (localAIScreen) Render() render.HTML {
 								Gap:     ui.GapMD,
 							},
 								ui.Button(ui.ButtonConfig{
-									ID:      "speech-custom-trigger",
-									Label:   "Record",
-									Icon:    icons.Mic,
-									Variant: ui.ButtonPrimary,
+									ID:       "speech-custom-trigger",
+									Label:    "Record",
+									Icon:     icons.Mic,
+									Variant:  ui.ButtonPrimary,
+									Disabled: !a.Whisper,
 									ExtraAttrs: html.Attrs{
 										"data-cui-dictate-trigger": "speech-custom",
 									},
@@ -440,22 +509,34 @@ func demoVisionAssets() (onnxModels, cactusRuntime, cactusModels fs.FS) {
 	return onnxModels, cactusRuntime, cactusModels
 }
 
-func registerLocalAIDemo(r *router.Router) {
+const localAIWorkerTimeout = 5 * time.Minute
+
+func registerLocalAIDemo(r *router.Router, speechRuntime, speechModels fs.FS) {
 	onnxModels, cactusRuntime, cactusModels := demoVisionAssets()
 
 	compute.RegisterWorkerWithOptions("vision-onnx", localAIOnnxWorkerJS, compute.WorkerOptions{
 		Module:  true,
-		Timeout: compute.NoTimeout,
+		Timeout: localAIWorkerTimeout,
 	})
 	compute.RegisterWorkerWithOptions("vision-cactus", localAICactusWorkerJS, compute.WorkerOptions{
 		Module:  false,
-		Timeout: compute.NoTimeout,
+		Timeout: localAIWorkerTimeout,
 	})
 	compute.RegisterFS("vision-models", onnxModels)
 	compute.RegisterFS("cactus-runtime", cactusRuntime)
 	compute.RegisterFS("cactus-models", cactusModels)
 
-	cfgBytes, _ := json.Marshal(localAIConfig{
+	hasSpeechRT := hasFSFile(speechRuntime, "transformers.web.min.js")
+	hasCactusRT := hasFSFile(cactusRuntime, "cactus.js") && hasFSFile(cactusRuntime, "cactus.wasm")
+	avail := localAIAvailability{
+		Onnx:    hasSpeechRT && hasFSFile(onnxModels, "mobilenetv4/config.json"),
+		Mirage:  hasCactusRT && hasFSFile(cactusModels, "mirage.cact"),
+		Whistle: hasCactusRT && hasFSFile(cactusModels, "whistle.cact"),
+		Needle:  hasCactusRT && hasFSFile(cactusModels, "needle3.cact"),
+		Whisper: hasSpeechRT && hasFSFile(speechModels, speech.DefaultModel+"/config.json"),
+	}
+
+	cfgBytes, err := json.Marshal(localAIConfig{
 		OnnxWorker: "vision-onnx",
 		OnnxModel:  "mobilenetv4",
 		OnnxConfig: map[string]string{
@@ -469,6 +550,7 @@ func registerLocalAIDemo(r *router.Router) {
 			"runtimeBase": "/__gofastr/compute/cactus-runtime/",
 			"modelsBase":  "/__gofastr/compute/cactus-models/",
 		},
+		Available: avail,
 		Samples: []localAISample{
 			{
 				ID:         "dog",
@@ -499,6 +581,9 @@ func registerLocalAIDemo(r *router.Router) {
 			},
 		},
 	})
+	if err != nil {
+		panic(fmt.Sprintf("local-ai: marshal config: %v", err))
+	}
 	localAIConfigJSON.Store(&cfgBytes)
 	localAIConfigOnce.Do(func() {
 		registry.RegisterDataBlock("gofastr-local-ai", func() []byte {
@@ -511,7 +596,7 @@ func registerLocalAIDemo(r *router.Router) {
 	})
 
 	demoApp := coreapp.NewApp("Local AI Demo").WithTheme(theme.Default(theme.Overrides{}))
-	demoApp.RegisterScreen(coreapp.NewScreen("/local-ai", localAIScreen{}).WithTitle("On-device vision & speech"), nil)
+	demoApp.RegisterScreen(coreapp.NewScreen("/local-ai", localAIScreen{avail: avail}).WithTitle("On-device vision & speech"), nil)
 	demoHost := uihost.New(demoApp)
 	r.Get("/local-ai/samples/{name}", http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		name := req.PathValue("name")
@@ -537,7 +622,7 @@ func registerLocalAIDemo(r *router.Router) {
 			return
 		}
 		w.Header().Set("Content-Security-Policy",
-			"default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data: blob:; worker-src 'self'; connect-src 'self'; frame-ancestors 'self'; base-uri 'self'")
+			"default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data: blob:; worker-src 'self'; connect-src 'self'; object-src 'none'; form-action 'self'; frame-ancestors 'self'; base-uri 'none'; "+middleware.TrustedTypesDirectives())
 		render.RespondHTML(w, render.HTML(doc))
 	}))
 }

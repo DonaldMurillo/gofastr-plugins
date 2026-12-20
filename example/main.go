@@ -322,7 +322,7 @@ func newApp() (*framework.App, error) {
 	registerRecipePages(app.Router())
 	registerDemoExportRoute(app.Router())
 	registerDemoLogControlRoute(app.Router())
-	registerLocalAIDemo(app.Router())
+	registerLocalAIDemo(app.Router(), speechRuntime, speechModels)
 
 	// Mount a minimal UIHost with the adaptive framework/ui theme so
 	// /__gofastr/app.css, /__gofastr/runtime.js, /__gofastr/runtime/{name},
@@ -375,16 +375,8 @@ func demoSpeechAssets() (fs.FS, fs.FS) {
 }
 
 var (
-	demoSpeechRuntimeFS = fstest.MapFS{
-		"transformers.web.min.js": {Data: []byte(`export const env = { backends: { onnx: { wasm: {} } } };
-export async function pipeline() {
-  return async () => ({ text: "Run speech/scripts/fetch-runtime.sh and fetch-model.sh for offline Whisper inference." });
-}
-`)},
-	}
-	demoSpeechModelsFS = fstest.MapFS{
-		"whisper-tiny.en/config.json": {Data: []byte(`{"model_type":"whisper"}`)},
-	}
+	demoSpeechRuntimeFS = fstest.MapFS{}
+	demoSpeechModelsFS  = fstest.MapFS{}
 )
 
 // demoPlaces is the fixed dataset behind the geomap search box in this example.

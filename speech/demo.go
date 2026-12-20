@@ -19,6 +19,16 @@ var _ component.Component = demoScreen{}
 // DemoView returns the dictation demo UI built with framework/ui components.
 // Apps using uihost can mount it directly as a screen body.
 func (p *Plugin) DemoView() render.HTML {
+	ready := p.assetsReady()
+	var setupNotice render.HTML
+	if !ready {
+		setupNotice = ui.Callout(ui.CalloutConfig{
+			Variant: ui.StatusInfo,
+			Title:   "Whisper runtime and model weights not installed",
+		}, html.Paragraph(html.TextConfig{},
+			render.Text("Run speech/scripts/fetch-runtime.sh and speech/scripts/fetch-model.sh, then restart with GOFASTR_SPEECH_RUNTIME_DIR and GOFASTR_SPEECH_MODEL_DIR set. Dictation controls stay disabled until real assets are mounted."),
+		))
+	}
 	return ui.Container(ui.ContainerConfig{
 		Width: ui.ContainerPage,
 		Pad:   ui.ContainerPadPage,
@@ -48,6 +58,8 @@ func (p *Plugin) DemoView() render.HTML {
 				),
 			}),
 
+			setupNotice,
+
 			ui.Card(ui.CardConfig{
 				Heading:     "Built-in dictation",
 				Description: "Set Dictate: true on a field. The kit renders the trigger and status pill; DictateStatus can move the pill into any container.",
@@ -61,6 +73,7 @@ func (p *Plugin) DemoView() render.HTML {
 						Rows:        4,
 						Autogrow:    true,
 						Dictate:     true,
+						Disabled:    !ready,
 					}),
 					ui.Stack(ui.StackConfig{Gap: ui.GapSM},
 						ui.TextField(ui.TextFieldConfig{
@@ -70,6 +83,7 @@ func (p *Plugin) DemoView() render.HTML {
 							Placeholder:   "Status pill renders in the slot below…",
 							Dictate:       true,
 							DictateStatus: "speech-subject-slot",
+							Disabled:      !ready,
 						}),
 						html.Div(html.DivConfig{ID: "speech-subject-slot"}),
 					),
@@ -93,6 +107,7 @@ func (p *Plugin) DemoView() render.HTML {
 							Autogrow:      true,
 							Dictate:       true,
 							DictateStatus: "none",
+							Disabled:      !ready,
 						}),
 						ui.Cluster(ui.ClusterConfig{
 							Justify: ui.JustifyBetween,
@@ -100,10 +115,11 @@ func (p *Plugin) DemoView() render.HTML {
 							Gap:     ui.GapMD,
 						},
 							ui.Button(ui.ButtonConfig{
-								ID:      "speech-custom-trigger",
-								Label:   "Record",
-								Icon:    icons.Mic,
-								Variant: ui.ButtonPrimary,
+								ID:       "speech-custom-trigger",
+								Label:    "Record",
+								Icon:     icons.Mic,
+								Variant:  ui.ButtonPrimary,
+								Disabled: !ready,
 								ExtraAttrs: html.Attrs{
 									"data-cui-dictate-trigger": "speech-custom",
 								},
