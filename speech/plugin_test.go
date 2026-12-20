@@ -2,6 +2,7 @@ package speech
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -9,14 +10,22 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/fstest"
+	"time"
 
 	"github.com/DonaldMurillo/gofastr/core-ui/compute"
 	"github.com/DonaldMurillo/gofastr/core-ui/registry"
 	"github.com/DonaldMurillo/gofastr/core-ui/widget"
 	"github.com/DonaldMurillo/gofastr/framework"
 )
+
+var testFSSeq atomic.Uint64
+
+func uniqueFSName(prefix string) string {
+	return fmt.Sprintf("%s-%d", prefix, testFSSeq.Add(1))
+}
 
 func resetPluginStateForTest(t *testing.T) {
 	t.Helper()
@@ -80,8 +89,8 @@ func TestInitRegistersComputeWorkerFSAndDataBlock(t *testing.T) {
 		"whisper-base/config.json": {Data: []byte(`{"model_type":"whisper"}`)},
 	}
 
-	const rtName = "speech-unit-runtime"
-	const mdName = "speech-unit-models"
+	rtName := uniqueFSName("speech-unit-rt")
+	mdName := uniqueFSName("speech-unit-md")
 	p := New(
 		WithRuntime(runtimeFS),
 		WithModels(modelsFS),
@@ -198,16 +207,18 @@ func TestInitConfinesDirFSSymlinks(t *testing.T) {
 		t.Skipf("symlink creation unavailable: %v", err)
 	}
 
+	confineRT := uniqueFSName("speech-confine-rt")
+	confineMD := uniqueFSName("speech-confine-md")
 	p := New(
 		WithRuntime(os.DirFS(runtimeDir)),
 		WithModels(os.DirFS(modelsDir)),
-		WithFSNames("speech-confine-rt", "speech-confine-md"),
+		WithFSNames(confineRT, confineMD),
 	)
 	if err := p.Init(nil); err != nil {
 		t.Fatalf("Init: %v", err)
 	}
 	rec := httptest.NewRecorder()
-	widget.ServeComputeAsset(rec, httptest.NewRequest(http.MethodGet, "/__gofastr/compute/speech-confine-md/escape.txt", nil))
+	widget.ServeComputeAsset(rec, httptest.NewRequest(http.MethodGet, "/__gofastr/compute/"+confineMD+"/escape.txt", nil))
 	if rec.Code == http.StatusOK || strings.Contains(rec.Body.String(), "top-secret") {
 		t.Fatalf("symlink escaped confinement: status=%d body=%q", rec.Code, rec.Body.String())
 	}
@@ -219,27 +230,45 @@ func TestInitRejectsConflictingConfigAndFS(t *testing.T) {
 	md1 := fstest.MapFS{"whisper-tiny.en/config.json": {Data: []byte(`{}`)}}
 	md2 := fstest.MapFS{"whisper-tiny.en/config.json": {Data: []byte(`{"other":true}`)}}
 
-	p1 := New(WithRuntime(rt1), WithModels(md1), WithFSNames("speech-conflict-rt", "speech-conflict-md"))
-	if err := p1.Init(nil); err != nil {
+	rtName := uniqueFSName("speech-conflict-rt")
+	mdName := uniqueFSName("speech-conflict-md")
+	app := framework.NewApp(framework.WithConfig(framework.AppConfig{Name: "SpeechConflictTest"}))
+
+	p1 := New(WithRuntime(rt1), WithModels(md1), WithFSNames(rtName, mdName), WithDemoPage())
+	if err := p1.Init(app); err != nil {
 		t.Fatalf("first Init: %v", err)
 	}
-	// Identical config + identical FS must remain idempotent.
-	pSame := New(WithRuntime(rt1), WithModels(md1), WithFSNames("speech-conflict-rt", "speech-conflict-md"))
-	if err := pSame.Init(nil); err != nil {
-		t.Fatalf("idempotent Init: %v", err)
+	// Identical config + identical FS + same app (WithDemoPage) must remain idempotent without panicking.
+	pSame := New(WithRuntime(rt1), WithModels(md1), WithFSNames(rtName, mdName), WithDemoPage())
+	if err := pSame.Init(app); err != nil {
+		t.Fatalf("idempotent Init(app): %v", err)
+	}
+	// Conflicting timeout on the same worker must return an error instead of panicking or deadlocking.
+	pDiffTimeout := New(WithRuntime(rt1), WithModels(md1), WithFSNames(rtName, mdName), WithTimeout(10*time.Second))
+	if err := pDiffTimeout.Init(nil); err == nil || !strings.Contains(err.Error(), "conflicting script or options") {
+		t.Fatalf("expected conflicting timeout error, got %v", err)
 	}
 	// Conflicting FS under same name must return an error without panicking.
-	pDiffFS := New(WithRuntime(rt1), WithModels(md2), WithFSNames("speech-conflict-rt", "speech-conflict-md"))
+	pDiffFS := New(WithRuntime(rt1), WithModels(md2), WithFSNames(rtName, mdName))
 	if err := pDiffFS.Init(nil); err == nil || !strings.Contains(err.Error(), "different filesystem") {
 		t.Fatalf("expected conflicting FS error, got %v", err)
 	}
 	// Conflicting config must return an error without overwriting the first config.
-	pDiffCfg := New(WithRuntime(rt1), WithModels(md2), WithModel("whisper-base"), WithFSNames("speech-conflict-rt2", "speech-conflict-md2"))
+	pDiffCfg := New(WithRuntime(rt1), WithModels(md2), WithModel("whisper-base"), WithFSNames(uniqueFSName("speech-c2-rt"), uniqueFSName("speech-c2-md")))
 	if err := pDiffCfg.Init(nil); err == nil || !strings.Contains(err.Error(), "different dictation config") {
 		t.Fatalf("expected conflicting config error, got %v", err)
 	}
 	if blocks := string(registry.DataBlocksHTML()); !strings.Contains(blocks, `"model":"whisper-tiny.en"`) {
 		t.Fatalf("first config was clobbered: %s", blocks)
+	}
+
+	// Externally registered compute FS name must return an error instead of panicking.
+	extName := uniqueFSName("speech-ext-fs")
+	compute.RegisterFS(extName, fstest.MapFS{"x": {Data: []byte("1")}})
+	resetPluginStateForTest(t)
+	pExt := New(WithRuntime(rt1), WithModels(md1), WithFSNames(extName, uniqueFSName("speech-ext-md")))
+	if err := pExt.Init(nil); err == nil || !strings.Contains(err.Error(), "registered externally") {
+		t.Fatalf("expected externally registered FS error, got %v", err)
 	}
 }
 
@@ -249,7 +278,7 @@ func TestDemoPageCSPPreservesTrustedTypesAndSetupState(t *testing.T) {
 	p := New(
 		WithRuntime(fstest.MapFS{}),
 		WithModels(fstest.MapFS{}),
-		WithFSNames("speech-empty-rt", "speech-empty-md"),
+		WithFSNames(uniqueFSName("speech-empty-rt"), uniqueFSName("speech-empty-md")),
 		WithDemoPage(),
 	)
 	app.RegisterPlugin(p)

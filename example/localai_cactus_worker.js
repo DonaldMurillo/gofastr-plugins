@@ -20,7 +20,7 @@ let runtimePromise = null;
 let loadedRuntimeBase = '';
 const loadedFiles = new Set();
 let runChain = Promise.resolve();
-let scriptsLoaded = false;
+let scriptsLoadedBase = '';
 
 function normalizeComputeBase(raw, defaultBase, label) {
   if (raw === undefined || raw === null || raw === '') return defaultBase;
@@ -96,15 +96,18 @@ async function ensureRuntime(runtimeBase, report) {
   if (runtimePromise && loadedRuntimeBase !== base) {
     throw new Error('vision-cactus: runtime already loaded from ' + loadedRuntimeBase);
   }
+  if (scriptsLoadedBase && scriptsLoadedBase !== base) {
+    throw new Error('vision-cactus: script already loaded from ' + scriptsLoadedBase);
+  }
   loadedRuntimeBase = base;
   runtimePromise = (async () => {
-    if (!scriptsLoaded) {
+    if (!scriptsLoadedBase) {
       try {
         importScripts(base + 'cactus.js');
       } catch (err) {
         throw new Error('vision-cactus: failed to load cactus.js (set GOFASTR_CACTUS_RUNTIME_DIR): ' + String((err && err.message) || err));
       }
-      scriptsLoaded = true;
+      scriptsLoadedBase = base;
     }
     const wasmBinary = await fetchWithProgress(base + 'cactus.wasm', 'cactus.wasm', report);
     return createCactus({ wasmBinary });
@@ -140,7 +143,7 @@ async function ensureModel(mod, modelsBase, modelFile, report) {
 function parseCactusJSON(raw, op) {
   try {
     const parsed = JSON.parse(raw);
-    if (!parsed || typeof parsed !== 'object') {
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
       throw new Error('non-object response');
     }
     return parsed;

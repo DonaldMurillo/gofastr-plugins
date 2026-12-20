@@ -13,6 +13,8 @@ package speech
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -29,6 +31,7 @@ import (
 	"github.com/DonaldMurillo/gofastr/core-ui/registry"
 	"github.com/DonaldMurillo/gofastr/core/middleware"
 	"github.com/DonaldMurillo/gofastr/core/render"
+	"github.com/DonaldMurillo/gofastr/core/router"
 	"github.com/DonaldMurillo/gofastr/framework"
 	"github.com/DonaldMurillo/gofastr/framework/pluginhost"
 	"github.com/DonaldMurillo/gofastr/framework/ui/theme"
@@ -82,6 +85,7 @@ var (
 	initMu          sync.Mutex
 	registeredFS    = map[string]fs.FS{}
 	registeredBlock []byte
+	demoMounted     = map[*router.Router]bool{}
 	dataBlockOnce   sync.Once
 	activeDataBlock atomic.Pointer[[]byte]
 )
@@ -284,7 +288,7 @@ func sameFS(a, b fs.FS) bool {
 }
 
 // assetsReady reports whether the configured runtime and model filesystems
-// contain the minimum entry files needed for client-side transcription.
+// contain the minimum files needed for client-side transcription.
 func (p *Plugin) assetsReady() bool {
 	if isNilFS(p.models) {
 		return false
@@ -296,11 +300,31 @@ func (p *Plugin) assetsReady() bool {
 		if isNilFS(p.runtime) {
 			return false
 		}
-		if _, err := fs.Stat(p.runtime, "transformers.web.min.js"); err != nil {
+		for _, name := range []string{"transformers.web.min.js", "ort-wasm-simd-threaded.mjs", "ort-wasm-simd-threaded.wasm"} {
+			if _, err := fs.Stat(p.runtime, name); err != nil {
+				return false
+			}
+		}
+		if _, err := fs.Stat(p.models, p.model+"/onnx/encoder_model_quantized.onnx"); err != nil {
 			return false
 		}
 	}
 	return true
+}
+
+func expectedWorkerTimeout(d time.Duration) (ms int64, has bool) {
+	if d == compute.NoTimeout {
+		return 0, true
+	}
+	if d > 0 {
+		return d.Milliseconds(), true
+	}
+	return 0, false
+}
+
+func sha256Hex(b []byte) string {
+	sum := sha256.Sum256(b)
+	return hex.EncodeToString(sum[:])
 }
 
 func validModelName(name string) bool {
@@ -339,51 +363,81 @@ func (p *Plugin) Init(app *framework.App) error {
 		return fmt.Errorf("speech: marshal dictate config: %w", err)
 	}
 
-	initMu.Lock()
-	if len(registeredBlock) > 0 && !bytes.Equal(registeredBlock, raw) {
-		initMu.Unlock()
-		return fmt.Errorf("speech: already initialized with a different dictation config; only one speech configuration is supported per process")
-	}
-	if !isNilFS(p.runtime) {
-		if prev, exists := registeredFS[p.runtimeFSName]; exists && !sameFS(prev, p.runtime) {
-			initMu.Unlock()
-			return fmt.Errorf("speech: compute FS %q already registered with a different filesystem", p.runtimeFSName)
+	var mountDemo bool
+	if err := func() error {
+		initMu.Lock()
+		defer initMu.Unlock()
+
+		if len(registeredBlock) > 0 && !bytes.Equal(registeredBlock, raw) {
+			return fmt.Errorf("speech: already initialized with a different dictation config; only one speech configuration is supported per process")
 		}
-	}
-	if prev, exists := registeredFS[p.modelsFSName]; exists && !sameFS(prev, p.models) {
-		initMu.Unlock()
-		return fmt.Errorf("speech: compute FS %q already registered with a different filesystem", p.modelsFSName)
-	}
-	if !isNilFS(p.runtime) && p.runtimeFSName == p.modelsFSName && !sameFS(p.runtime, p.models) {
-		initMu.Unlock()
-		return fmt.Errorf("speech: runtime and models FS share name %q with different filesystems", p.runtimeFSName)
-	}
-
-	compute.RegisterWorkerWithOptions(p.workerName, p.workerJS, compute.WorkerOptions{
-		Module:  true,
-		Timeout: p.timeout,
-	})
-	if !isNilFS(p.runtime) {
-		compute.RegisterFS(p.runtimeFSName, p.runtime)
-		registeredFS[p.runtimeFSName] = p.runtime
-	}
-	compute.RegisterFS(p.modelsFSName, p.models)
-	registeredFS[p.modelsFSName] = p.models
-
-	registeredBlock = append([]byte(nil), raw...)
-	activeDataBlock.Store(&registeredBlock)
-	dataBlockOnce.Do(func() {
-		registry.RegisterDataBlock("gofastr-dictate", func() []byte {
-			ptr := activeDataBlock.Load()
-			if ptr == nil {
+		if prevWorker, exists := compute.LookupWorker(p.workerName); exists {
+			wantMS, wantHas := expectedWorkerTimeout(p.timeout)
+			gotMS, gotHas := prevWorker.TimeoutMS()
+			if !prevWorker.Module() || prevWorker.Hash() != sha256Hex(p.workerJS) || gotHas != wantHas || gotMS != wantMS {
+				return fmt.Errorf("speech: compute worker %q already registered with conflicting script or options", p.workerName)
+			}
+		}
+		checkFS := func(name string, fsys fs.FS) error {
+			if prev, exists := registeredFS[name]; exists {
+				if !sameFS(prev, fsys) {
+					return fmt.Errorf("speech: compute FS %q already registered with a different filesystem", name)
+				}
 				return nil
 			}
-			return *ptr
-		})
-	})
-	initMu.Unlock()
+			if _, exists := compute.LookupFS(name); exists {
+				return fmt.Errorf("speech: compute FS %q already registered externally", name)
+			}
+			return nil
+		}
+		if !isNilFS(p.runtime) {
+			if err := checkFS(p.runtimeFSName, p.runtime); err != nil {
+				return err
+			}
+		}
+		if err := checkFS(p.modelsFSName, p.models); err != nil {
+			return err
+		}
+		if !isNilFS(p.runtime) && p.runtimeFSName == p.modelsFSName && !sameFS(p.runtime, p.models) {
+			return fmt.Errorf("speech: runtime and models FS share name %q with different filesystems", p.runtimeFSName)
+		}
 
-	if p.withDemoPage && app != nil && app.Router() != nil {
+		compute.RegisterWorkerWithOptions(p.workerName, p.workerJS, compute.WorkerOptions{
+			Module:  true,
+			Timeout: p.timeout,
+		})
+		if !isNilFS(p.runtime) {
+			compute.RegisterFS(p.runtimeFSName, p.runtime)
+			registeredFS[p.runtimeFSName] = p.runtime
+		}
+		compute.RegisterFS(p.modelsFSName, p.models)
+		registeredFS[p.modelsFSName] = p.models
+
+		if !bytes.Equal(registeredBlock, raw) {
+			blockCopy := append([]byte(nil), raw...)
+			registeredBlock = blockCopy
+			activeDataBlock.Store(&blockCopy)
+		}
+		dataBlockOnce.Do(func() {
+			registry.RegisterDataBlock("gofastr-dictate", func() []byte {
+				ptr := activeDataBlock.Load()
+				if ptr == nil {
+					return nil
+				}
+				return *ptr
+			})
+		})
+
+		if p.withDemoPage && app != nil && app.Router() != nil && !demoMounted[app.Router()] {
+			demoMounted[app.Router()] = true
+			mountDemo = true
+		}
+		return nil
+	}(); err != nil {
+		return err
+	}
+
+	if mountDemo {
 		demoApp := coreapp.NewApp("Speech Dictation Demo").WithTheme(theme.Default(theme.Overrides{}))
 		demoApp.RegisterScreen(coreapp.NewScreen(DemoURL, p.DemoScreen()).WithTitle("Speech Dictation Demo"), nil)
 		demoHost := uihost.New(demoApp)
