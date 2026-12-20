@@ -75,9 +75,10 @@ verify_sha256 "${TMP_DIR}/package/dist/ort-wasm-simd-threaded.mjs" "$SHA_ORT_MJS
 verify_sha256 "${TMP_DIR}/package/dist/ort-wasm-simd-threaded.wasm" "$SHA_ORT_WASM"
 
 # Stage all verified files onto the destination filesystem with world-readable
-# permissions before publishing, so disk-full/interrupt leaves live files
-# untouched, unrelated files in OUT_DIR are preserved, and each file swaps via
-# an atomic same-filesystem rename.
+# permissions before publishing, so downloads, checksum verification, and
+# disk-full errors during staging never touch live files, unrelated files in
+# OUT_DIR are preserved, and each file is replaced via an atomic same-filesystem
+# rename without partial/truncated writes.
 stage_file() {
   src="$1"
   name="$2"

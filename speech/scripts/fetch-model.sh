@@ -137,8 +137,8 @@ done
 
 # Stage all verified files onto the destination filesystem with world-readable
 # permissions first, then publish each file via an atomic same-filesystem rename
-# so live files are never truncated, unrelated files are preserved, and there is
-# no missing-directory window.
+# so downloads and staging never touch live files, no file is truncated in place,
+# unrelated files are preserved, and there is no missing-directory window.
 for f in $FILES; do
   dir="$(dirname "$f")"
   base="$(basename "$f")"
