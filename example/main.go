@@ -47,6 +47,7 @@ import (
 	coreapp "github.com/DonaldMurillo/gofastr/core-ui/app"
 	"github.com/DonaldMurillo/gofastr/core/middleware"
 	"github.com/DonaldMurillo/gofastr/framework"
+	"github.com/DonaldMurillo/gofastr/framework/ui/theme"
 	"github.com/DonaldMurillo/gofastr/framework/uihost"
 )
 
@@ -321,11 +322,12 @@ func newApp() (*framework.App, error) {
 	registerRecipePages(app.Router())
 	registerDemoExportRoute(app.Router())
 	registerDemoLogControlRoute(app.Router())
+	registerLocalAIDemo(app.Router())
 
-	// Mount a minimal UIHost after all plugin routes so /__gofastr/runtime.js,
-	// /__gofastr/runtime/{name}, /__gofastr/compute/{path...}, and kit CSS are
-	// served for /speech.
-	uihost.New(coreapp.NewApp("gofastr-plugins-example")).Mount(app.Router())
+	// Mount a minimal UIHost with the adaptive framework/ui theme so
+	// /__gofastr/app.css, /__gofastr/runtime.js, /__gofastr/runtime/{name},
+	// /__gofastr/compute/{path...}, and kit CSS are served for /speech.
+	uihost.New(coreapp.NewApp("gofastr-plugins-example").WithTheme(theme.Default(theme.Overrides{}))).Mount(app.Router())
 
 	// Report any plugin whose declared host-page requirement this app has not
 	// met. It logs and never fails, by upstream's design: a plugin must not be

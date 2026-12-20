@@ -28,6 +28,7 @@ import (
 	"github.com/DonaldMurillo/gofastr/core/render"
 	"github.com/DonaldMurillo/gofastr/framework"
 	"github.com/DonaldMurillo/gofastr/framework/pluginhost"
+	"github.com/DonaldMurillo/gofastr/framework/ui/theme"
 	"github.com/DonaldMurillo/gofastr/framework/uihost"
 )
 
@@ -295,7 +296,7 @@ func (p *Plugin) Init(app *framework.App) error {
 	})
 
 	if p.withDemoPage && app != nil && app.Router() != nil {
-		demoApp := coreapp.NewApp("Speech Dictation Demo")
+		demoApp := coreapp.NewApp("Speech Dictation Demo").WithTheme(theme.Default(theme.Overrides{}))
 		demoApp.RegisterScreen(coreapp.NewScreen(DemoURL, p.DemoScreen()).WithTitle("Speech Dictation Demo"), nil)
 		demoHost := uihost.New(demoApp)
 		app.Router().Get(DemoURL, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

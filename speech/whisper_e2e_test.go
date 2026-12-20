@@ -310,6 +310,9 @@ func TestWhisperWorkerContractE2E(t *testing.T) {
   const field = document.getElementById('speech-notes');
   const btn = document.querySelector('[data-cui-dictate-trigger="speech-notes"]');
   btn.click();
+  for (let i = 0; i < 60 && field.getAttribute('data-state') !== 'recording'; i++) {
+    await sleep(25);
+  }
   await sleep(250);
   btn.click();
   for (let i = 0; i < 60 && field.getAttribute('data-state') !== 'idle' && field.getAttribute('data-state') !== 'error'; i++) {
