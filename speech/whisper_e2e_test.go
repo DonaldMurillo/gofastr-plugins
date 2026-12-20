@@ -19,6 +19,7 @@ import (
 	"github.com/DonaldMurillo/gofastr/core/middleware"
 	"github.com/DonaldMurillo/gofastr/core/router"
 	"github.com/DonaldMurillo/gofastr/framework"
+	"github.com/DonaldMurillo/gofastr/framework/static"
 	"github.com/DonaldMurillo/gofastr/framework/uihost"
 )
 
@@ -464,5 +465,83 @@ func TestRealWhisperWASMTranscriptionE2E(t *testing.T) {
 	t.Logf("real Whisper output: state=%q value=%q live=%q", got.State, got.Value, got.Live)
 	if got.State != "idle" || !strings.Contains(strings.ToLower(got.Value), "hello") {
 		t.Fatalf("expected Whisper transcript containing 'hello', got %+v", got)
+	}
+}
+
+func TestWhisperWorkerStaticExportWithBasePathE2E(t *testing.T) {
+	rtFS := fstest.MapFS{
+		"transformers.web.min.js": {Data: []byte(mockTransformersJS)},
+	}
+	mdFS := fstest.MapFS{
+		"whisper-tiny.en/config.json": {Data: []byte(`{"tag":"docs-base"}`)},
+	}
+	p := New(
+		WithRuntime(rtFS),
+		WithModels(mdFS),
+		WithFSNames("speech-bp-rt", "speech-bp-md"),
+	)
+	if err := p.Init(nil); err != nil {
+		t.Fatalf("Init: %v", err)
+	}
+	app := coreapp.NewApp("SpeechBasePathSSG")
+	app.RegisterScreen(coreapp.NewScreen("/", p.DemoScreen()).WithTitle("Speech Static"), nil)
+
+	out := t.TempDir()
+	host := uihost.New(app)
+	if _, err := (&static.Builder{Host: host, OutDir: out, BasePath: "/docs"}).Build(context.Background()); err != nil {
+		t.Fatalf("static Build: %v", err)
+	}
+
+	mux := http.NewServeMux()
+	mux.Handle("/docs/", http.StripPrefix("/docs/", http.FileServer(http.Dir(out))))
+	srv := httptest.NewServer(middleware.SecurityHeaders(middleware.SecurityHeadersConfig{
+		PermissionsPolicy: "geolocation=(), microphone=(self), camera=()",
+	})(mux))
+	t.Cleanup(srv.Close)
+
+	ctx, cancel := newChromeContext(t)
+	defer cancel()
+
+	var raw string
+	if err := chromedp.Do(ctx,
+		chromedp.Navigate(srv.URL+"/docs/"),
+		chromedp.Poll[chromedp.Void](`window.__gofastr && window.__gofastr.loadedModules && window.__gofastr.loadedModules.dictate`),
+		chromedp.Evaluate[chromedp.Void](`window.__bpResult = 'pending'; (async () => {
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  const waitFor = async (pred, tries = 120, ms = 50) => {
+    for (let i = 0; i < tries && !pred(); i++) await sleep(ms);
+  };
+  const field = document.getElementById('speech-notes');
+  const btn = document.querySelector('[data-cui-dictate-trigger="speech-notes"]');
+  btn.click();
+  await waitFor(() => field.getAttribute('data-state') === 'recording');
+  await sleep(200);
+  btn.click();
+  await waitFor(() => field.getAttribute('data-state') === 'idle' || field.getAttribute('data-state') === 'error');
+  await sleep(60);
+  return JSON.stringify({
+    value: field.value,
+    state: field.getAttribute('data-state'),
+    live: (document.getElementById('cui-dictate-status') || {}).textContent || '',
+  });
+})().then((r) => { window.__bpResult = r; }, (e) => { window.__bpResult = 'ERROR:' + e.message; });`),
+		chromedp.Poll[chromedp.Void](`window.__bpResult !== 'pending'`),
+	); err != nil {
+		t.Fatalf("chromedp: %v", err)
+	}
+	raw, err := chromedp.Run(ctx, chromedp.Evaluate[string](`window.__bpResult`))
+	if err != nil {
+		t.Fatalf("chromedp eval: %v", err)
+	}
+	var got struct {
+		Value string `json:"value"`
+		State string `json:"state"`
+		Live  string `json:"live"`
+	}
+	if err := json.Unmarshal([]byte(raw), &got); err != nil {
+		t.Fatalf("result JSON %q: %v", raw, err)
+	}
+	if got.State != "idle" || !strings.Contains(got.Value, "mock-whisper docs-base") {
+		t.Fatalf("BasePath /docs static export dictation failed: %+v", got)
 	}
 }

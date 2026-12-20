@@ -10,6 +10,13 @@
 set -eu
 
 OUT_DIR="${1:-./speech-runtime}"
+OUT_DIR="${OUT_DIR%/}"
+case "$OUT_DIR" in
+  ""|"."|"/"|"..")
+    echo "error: output directory must be a named path (got '${1:-}')" >&2
+    exit 1
+    ;;
+esac
 TF_VERSION="4.3.2"
 ORT_VERSION="1.31.0-dev.20260914-8d8527a0"
 
@@ -38,9 +45,17 @@ verify_sha256() {
   fi
 }
 
-mkdir -p "$OUT_DIR"
+PARENT_DIR="$(dirname "$OUT_DIR")"
+mkdir -p "$PARENT_DIR"
 TMP_DIR="$(mktemp -d)"
-trap 'rm -rf "$TMP_DIR"' EXIT INT TERM
+STAGE_DIR="$(mktemp -d "${PARENT_DIR}/.speech-runtime.stage.XXXXXX")"
+cleanup() {
+  rm -rf "$TMP_DIR"
+  if [ -n "${STAGE_DIR:-}" ] && [ -e "$STAGE_DIR" ]; then
+    rm -rf "$STAGE_DIR"
+  fi
+}
+trap cleanup EXIT INT TERM
 
 echo "Fetching @huggingface/transformers@${TF_VERSION}..."
 curl -fsSL "https://registry.npmjs.org/@huggingface/transformers/-/transformers-${TF_VERSION}.tgz" \
@@ -69,10 +84,27 @@ verify_sha256 "${TMP_DIR}/package/dist/ort.webgpu.bundle.min.mjs" "$SHA_ORT_BUND
 verify_sha256 "${TMP_DIR}/package/dist/ort-wasm-simd-threaded.mjs" "$SHA_ORT_MJS"
 verify_sha256 "${TMP_DIR}/package/dist/ort-wasm-simd-threaded.wasm" "$SHA_ORT_WASM"
 
-cp "${TMP_DIR}/transformers.web.min.js" "${OUT_DIR}/transformers.web.min.js"
-cp "${TMP_DIR}/package/dist/ort.webgpu.bundle.min.mjs" "${OUT_DIR}/ort.webgpu.bundle.min.mjs"
-cp "${TMP_DIR}/package/dist/ort-wasm-simd-threaded.mjs" "${OUT_DIR}/ort-wasm-simd-threaded.mjs"
-cp "${TMP_DIR}/package/dist/ort-wasm-simd-threaded.wasm" "${OUT_DIR}/ort-wasm-simd-threaded.wasm"
+cp "${TMP_DIR}/transformers.web.min.js" "${STAGE_DIR}/transformers.web.min.js"
+cp "${TMP_DIR}/package/dist/ort.webgpu.bundle.min.mjs" "${STAGE_DIR}/ort.webgpu.bundle.min.mjs"
+cp "${TMP_DIR}/package/dist/ort-wasm-simd-threaded.mjs" "${STAGE_DIR}/ort-wasm-simd-threaded.mjs"
+cp "${TMP_DIR}/package/dist/ort-wasm-simd-threaded.wasm" "${STAGE_DIR}/ort-wasm-simd-threaded.wasm"
 
-echo "Whisper runtime verified and written to ${OUT_DIR}:"
+BACKUP_DIR=""
+if [ -e "$OUT_DIR" ]; then
+  BACKUP_DIR="${PARENT_DIR}/.speech-runtime.prev.$$"
+  rm -rf "$BACKUP_DIR"
+  mv "$OUT_DIR" "$BACKUP_DIR"
+fi
+if ! mv "$STAGE_DIR" "$OUT_DIR"; then
+  if [ -n "$BACKUP_DIR" ] && [ -e "$BACKUP_DIR" ]; then
+    mv "$BACKUP_DIR" "$OUT_DIR" || true
+  fi
+  exit 1
+fi
+STAGE_DIR=""
+if [ -n "$BACKUP_DIR" ] && [ -e "$BACKUP_DIR" ]; then
+  rm -rf "$BACKUP_DIR"
+fi
+
+echo "Whisper runtime verified (SHA-256) and installed to ${OUT_DIR}:"
 ls -lh "$OUT_DIR"
