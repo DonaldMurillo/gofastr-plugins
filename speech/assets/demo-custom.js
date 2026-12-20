@@ -52,7 +52,7 @@
     const setBtnText = (txt) => {
       if (btnLabel !== btn) btnLabel.textContent = txt;
       else {
-        const icon = btn.querySelector('svg');
+        const icon = btn.querySelector('.fui-button__icon, svg');
         btn.textContent = txt;
         if (icon) btn.prepend(icon);
       }
@@ -85,7 +85,7 @@
           pushLog('audio detected (level=' + d.level.toFixed(2) + ')');
         }
       } else if (state === 'loading') {
-        const file = (d.file || 'model').split('/').pop();
+        const file = (d.file || '').split('/').pop() || 'model';
         if (typeof d.progress === 'number' && Number.isFinite(d.progress)) {
           const pct = Math.round(Math.max(0, Math.min(100, d.progress)));
           if (meter) meter.value = pct;

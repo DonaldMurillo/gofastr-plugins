@@ -49,7 +49,9 @@ func TestMermaidCanary(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("listen: %v", err)
 	}
-	_, _ = chromedp.Call(ctx, runtime.Enable, cdp.Empty{})
+	if _, err := chromedp.Call(ctx, runtime.Enable, cdp.Empty{}); err != nil {
+		t.Fatalf("runtime.Enable: %v", err)
+	}
 
 	if err := chromedp.Do(ctx, chromedp.Navigate(srv.URL+"/mermaid")); err != nil {
 		t.Fatalf("navigate: %v", err)
@@ -59,7 +61,10 @@ func TestMermaidCanary(t *testing.T) {
 	}
 
 	// Isolation: same opaque-origin sandbox guarantee as the editor.
-	sandbox, _ := chromedp.Run(ctx, chromedp.Evaluate[string](`document.querySelector('iframe').getAttribute('sandbox')`))
+	sandbox, err := chromedp.Run(ctx, chromedp.Evaluate[string](`document.querySelector('iframe').getAttribute('sandbox')`))
+	if err != nil {
+		t.Fatalf("read sandbox: %v", err)
+	}
 	if sandbox != "allow-scripts" {
 		t.Errorf("mermaid sandbox=%q, want exactly \"allow-scripts\"", sandbox)
 	}
@@ -67,15 +72,17 @@ func TestMermaidCanary(t *testing.T) {
 	// Type a diagram and confirm it renders (the frame auto-sizes to the SVG, so
 	// the iframe height grows past the initial min-height).
 	var xy []float64
-	_ = evalJSON(ctx, `(()=>{const r=document.querySelector('iframe').getBoundingClientRect();return [r.x+r.width/2, r.y+40];})()`, &xy)
-	if len(xy) == 2 {
-		_ = chromedp.Do(ctx,
-			chromedp.MouseClickXY(xy[0], xy[1]),
-			chromedp.Sleep(150*time.Millisecond),
-			// Select-all + replace with a fresh diagram, then let it render.
-			chromedp.KeyEvent("\n\ngraph LR\n  A-->B-->C\n  A-->C\n"),
-			chromedp.Sleep(1500*time.Millisecond),
-		)
+	if err := evalJSON(ctx, `(()=>{const r=document.querySelector('iframe').getBoundingClientRect();return [r.x+r.width/2, r.y+40];})()`, &xy); err != nil || len(xy) != 2 {
+		t.Fatalf("mermaid iframe rect: %v (xy=%v)", err, xy)
+	}
+	if err := chromedp.Do(ctx,
+		chromedp.MouseClickXY(xy[0], xy[1]),
+		chromedp.Sleep(150*time.Millisecond),
+		// Select-all + replace with a fresh diagram, then let it render.
+		chromedp.KeyEvent("\n\ngraph LR\n  A-->B-->C\n  A-->C\n"),
+		chromedp.Sleep(1500*time.Millisecond),
+	); err != nil {
+		t.Fatalf("mermaid interaction: %v", err)
 	}
 
 	// The canary's core claim: NO eval / CSP-security errors from the frame.

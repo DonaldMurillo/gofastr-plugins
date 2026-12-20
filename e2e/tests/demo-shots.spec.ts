@@ -87,6 +87,11 @@ async function shoot(page: Page, slug: string, scheme: "light" | "dark"): Promis
           }, scheme);
         });
       await page.waitForTimeout(500); // token re-bridge into the frame
+    } else {
+      await page.evaluate((s) => {
+        document.documentElement.dataset.colorScheme = s;
+      }, scheme);
+      await page.waitForTimeout(200);
     }
   }
   await settle(page);

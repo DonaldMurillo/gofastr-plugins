@@ -12,6 +12,7 @@
 package speech
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -20,11 +21,13 @@ import (
 	"reflect"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	coreapp "github.com/DonaldMurillo/gofastr/core-ui/app"
 	"github.com/DonaldMurillo/gofastr/core-ui/component"
 	"github.com/DonaldMurillo/gofastr/core-ui/compute"
 	"github.com/DonaldMurillo/gofastr/core-ui/registry"
+	"github.com/DonaldMurillo/gofastr/core/middleware"
 	"github.com/DonaldMurillo/gofastr/core/render"
 	"github.com/DonaldMurillo/gofastr/framework"
 	"github.com/DonaldMurillo/gofastr/framework/pluginhost"
@@ -49,6 +52,11 @@ const (
 
 	// DemoURL is the self-contained demo route mounted when WithDemoPage is set.
 	DemoURL = "/speech"
+
+	// DefaultTimeout is the default per-task compute deadline for the Whisper
+	// worker. Generous enough for first-time model fetch + transcription while
+	// preventing a stalled worker from locking the UI indefinitely.
+	DefaultTimeout = 5 * time.Minute
 )
 
 // DefaultCapabilities is the grant set advertised by this plugin.
@@ -71,6 +79,9 @@ type dictateWorkerConf struct {
 }
 
 var (
+	initMu          sync.Mutex
+	registeredFS    = map[string]fs.FS{}
+	registeredBlock []byte
 	dataBlockOnce   sync.Once
 	activeDataBlock atomic.Pointer[[]byte]
 )
@@ -83,6 +94,7 @@ type Plugin struct {
 	runtime       fs.FS
 	model         string
 	language      string
+	timeout       time.Duration
 	workerName    string
 	workerJS      []byte
 	runtimeFSName string
@@ -132,6 +144,17 @@ func WithCapabilities(caps ...string) Option {
 	return func(p *Plugin) { p.capabilities = append([]string{}, caps...) }
 }
 
+// WithTimeout overrides the per-task compute worker deadline (defaults to
+// [DefaultTimeout]). Pass [compute.NoTimeout] only if you explicitly want no
+// deadline.
+func WithTimeout(d time.Duration) Option {
+	return func(p *Plugin) {
+		if d > 0 || d == compute.NoTimeout {
+			p.timeout = d
+		}
+	}
+}
+
 // WithFSNames overrides the core-ui/compute filesystem registration names
 // (defaulting to [RuntimeFSName] and [ModelsFSName]). Useful when a process or
 // test suite mounts multiple independent speech plugin instances.
@@ -170,6 +193,7 @@ func New(opts ...Option) *Plugin {
 	p := &Plugin{
 		capabilities:  DefaultCapabilities(),
 		model:         DefaultModel,
+		timeout:       DefaultTimeout,
 		workerName:    WorkerName,
 		workerJS:      whisperWorkerJS,
 		runtimeFSName: RuntimeFSName,
@@ -201,7 +225,9 @@ func (p *Plugin) DemoScreen() component.Component {
 }
 
 // Manifest describes this plugin's worker entry, CSP, capabilities, and host
-// requirements (including permissions-policy:microphone).
+// requirements (including permissions-policy:microphone). Note that 'wasm-unsafe-eval'
+// applies to the core-ui/compute worker CSP (not a framed pluginhost document,
+// which is why plugins.json omits a framed "csp" array for speech).
 func (p *Plugin) Manifest() pluginhost.Manifest {
 	return pluginhost.Manifest{
 		Entry:            "/__gofastr/compute/" + p.workerName + ".js",
@@ -237,6 +263,44 @@ func isNilFS(fsys fs.FS) bool {
 		return v.IsNil()
 	}
 	return false
+}
+
+func sameFS(a, b fs.FS) bool {
+	if a == nil || b == nil {
+		return a == nil && b == nil
+	}
+	va, vb := reflect.ValueOf(a), reflect.ValueOf(b)
+	if va.Type() != vb.Type() {
+		return false
+	}
+	if va.Type().Comparable() {
+		return a == b
+	}
+	switch va.Kind() {
+	case reflect.Map, reflect.Slice, reflect.Pointer, reflect.Func, reflect.UnsafePointer:
+		return va.Pointer() == vb.Pointer()
+	}
+	return false
+}
+
+// assetsReady reports whether the configured runtime and model filesystems
+// contain the minimum entry files needed for client-side transcription.
+func (p *Plugin) assetsReady() bool {
+	if isNilFS(p.models) {
+		return false
+	}
+	if _, err := fs.Stat(p.models, p.model+"/config.json"); err != nil {
+		return false
+	}
+	if p.workerName == WorkerName {
+		if isNilFS(p.runtime) {
+			return false
+		}
+		if _, err := fs.Stat(p.runtime, "transformers.web.min.js"); err != nil {
+			return false
+		}
+	}
+	return true
 }
 
 func validModelName(name string) bool {
@@ -275,16 +339,39 @@ func (p *Plugin) Init(app *framework.App) error {
 		return fmt.Errorf("speech: marshal dictate config: %w", err)
 	}
 
+	initMu.Lock()
+	if len(registeredBlock) > 0 && !bytes.Equal(registeredBlock, raw) {
+		initMu.Unlock()
+		return fmt.Errorf("speech: already initialized with a different dictation config; only one speech configuration is supported per process")
+	}
+	if !isNilFS(p.runtime) {
+		if prev, exists := registeredFS[p.runtimeFSName]; exists && !sameFS(prev, p.runtime) {
+			initMu.Unlock()
+			return fmt.Errorf("speech: compute FS %q already registered with a different filesystem", p.runtimeFSName)
+		}
+	}
+	if prev, exists := registeredFS[p.modelsFSName]; exists && !sameFS(prev, p.models) {
+		initMu.Unlock()
+		return fmt.Errorf("speech: compute FS %q already registered with a different filesystem", p.modelsFSName)
+	}
+	if !isNilFS(p.runtime) && p.runtimeFSName == p.modelsFSName && !sameFS(p.runtime, p.models) {
+		initMu.Unlock()
+		return fmt.Errorf("speech: runtime and models FS share name %q with different filesystems", p.runtimeFSName)
+	}
+
 	compute.RegisterWorkerWithOptions(p.workerName, p.workerJS, compute.WorkerOptions{
 		Module:  true,
-		Timeout: compute.NoTimeout,
+		Timeout: p.timeout,
 	})
 	if !isNilFS(p.runtime) {
 		compute.RegisterFS(p.runtimeFSName, p.runtime)
+		registeredFS[p.runtimeFSName] = p.runtime
 	}
 	compute.RegisterFS(p.modelsFSName, p.models)
+	registeredFS[p.modelsFSName] = p.models
 
-	activeDataBlock.Store(&raw)
+	registeredBlock = append([]byte(nil), raw...)
+	activeDataBlock.Store(&registeredBlock)
 	dataBlockOnce.Do(func() {
 		registry.RegisterDataBlock("gofastr-dictate", func() []byte {
 			ptr := activeDataBlock.Load()
@@ -294,6 +381,7 @@ func (p *Plugin) Init(app *framework.App) error {
 			return *ptr
 		})
 	})
+	initMu.Unlock()
 
 	if p.withDemoPage && app != nil && app.Router() != nil {
 		demoApp := coreapp.NewApp("Speech Dictation Demo").WithTheme(theme.Default(theme.Overrides{}))
@@ -305,9 +393,9 @@ func (p *Plugin) Init(app *framework.App) error {
 				http.Error(w, "speech demo render failed", http.StatusInternalServerError)
 				return
 			}
-			// Keep strict CSP (no unsafe-inline) while permitting same-origin gallery framing.
+			// Preserve GoFastr's strict CSP + Trusted Types while permitting same-origin gallery framing.
 			w.Header().Set("Content-Security-Policy",
-				"default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; worker-src 'self'; connect-src 'self'; frame-ancestors 'self'; base-uri 'self'")
+				"default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; worker-src 'self'; connect-src 'self'; object-src 'none'; form-action 'self'; frame-ancestors 'self'; base-uri 'none'; "+middleware.TrustedTypesDirectives())
 			render.RespondHTML(w, render.HTML(doc))
 		}))
 	}

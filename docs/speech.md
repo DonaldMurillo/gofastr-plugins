@@ -95,8 +95,8 @@ ui.Cluster(ui.ClusterConfig{},
 ## 4. Running the real Whisper WASM E2E test
 
 ```sh
-GOFASTR_SPEECH_RUNTIME_DIR=./speech-runtime \
-GOFASTR_SPEECH_MODEL_DIR=./speech-models \
-GOFASTR_SPEECH_WAV=./hello.wav \
+GOFASTR_SPEECH_RUNTIME_DIR="$PWD/speech-runtime" \
+GOFASTR_SPEECH_MODEL_DIR="$PWD/speech-models" \
+GOFASTR_SPEECH_WAV="$PWD/hello.wav" \
 go test -v ./speech -run TestRealWhisperWASMTranscriptionE2E
 ```

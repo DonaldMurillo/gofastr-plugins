@@ -126,6 +126,7 @@ func TestSpeechPluginDemoE2E(t *testing.T) {
 	if testing.Short() {
 		t.Skip("skipping browser E2E under -short")
 	}
+	resetPluginStateForTest(t)
 
 	modelsFS := fstest.MapFS{
 		"whisper-tiny.en/config.json": {Data: []byte(`{"tag":"plugin-ok"}`)},
@@ -142,24 +143,46 @@ func TestSpeechPluginDemoE2E(t *testing.T) {
 
 	if err := chromedp.Do(ctx,
 		chromedp.Navigate(srv.URL+"/"),
-		chromedp.Poll[chromedp.Void](`window.__gofastr && window.__gofastr.loadedModules && window.__gofastr.loadedModules.dictate`),
+		chromedp.Poll[chromedp.Void](`window.__gofastr && window.__gofastr.loadedModules && window.__gofastr.loadedModules.dictate && window.__gofastr.loadedModules['speech-demo-custom']`),
 		chromedp.Evaluate[chromedp.Void](`window.__speechDemoResult = 'pending'; (async () => {
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  const waitFor = async (pred, tries = 120, ms = 50) => {
+    for (let i = 0; i < tries && !pred(); i++) await sleep(ms);
+    if (!pred()) throw new Error('waitFor timed out');
+  };
   const field = document.getElementById('speech-notes');
   const btn = document.querySelector('[data-cui-dictate-trigger="speech-notes"]');
+  const customField = document.getElementById('speech-custom');
+  const customBtn = document.getElementById('speech-custom-trigger');
   const customCount = document.querySelectorAll('[data-cui-dictate-trigger="speech-custom"]').length;
 
   btn.click();
-  await sleep(300);
+  await waitFor(() => field.getAttribute('data-state') === 'recording');
+  await sleep(250);
   btn.click();
-  for (let i = 0; i < 60 && field.getAttribute('data-state') !== 'idle' && field.getAttribute('data-state') !== 'error'; i++) {
-    await sleep(50);
-  }
+  await waitFor(() => field.getAttribute('data-state') === 'idle' || field.getAttribute('data-state') === 'error');
   await sleep(60);
+
+  // Exercise the custom gofastr:dictate flow (timestamp interception + icon preservation).
+  customBtn.click();
+  await waitFor(() => customField.getAttribute('data-state') === 'recording');
+  const recordingBadge = (document.getElementById('speech-custom-state') || {}).textContent || '';
+  await sleep(250);
+  customBtn.click();
+  await waitFor(() => customField.getAttribute('data-state') === 'idle' || customField.getAttribute('data-state') === 'error');
+  await sleep(60);
+
+  const logEl = document.querySelector('#speech-custom-log code') || document.querySelector('#speech-custom-log pre');
   return JSON.stringify({
     value: field.value,
     state: field.getAttribute('data-state'),
     customCount,
+    customValue: customField.value,
+    customState: customField.getAttribute('data-state'),
+    recordingBadge,
+    idleBadge: (document.getElementById('speech-custom-state') || {}).textContent || '',
+    customLog: logEl ? logEl.textContent : '',
+    iconSpanPreserved: !!customBtn.querySelector('.fui-button__icon svg'),
     live: (document.getElementById('cui-dictate-status') || {}).textContent || '',
   });
 })().then((r) => { window.__speechDemoResult = r; }, (e) => { window.__speechDemoResult = 'ERROR:' + e.message; });`),
@@ -173,10 +196,16 @@ func TestSpeechPluginDemoE2E(t *testing.T) {
 	}
 
 	var got struct {
-		Value       string `json:"value"`
-		State       string `json:"state"`
-		CustomCount int    `json:"customCount"`
-		Live        string `json:"live"`
+		Value             string `json:"value"`
+		State             string `json:"state"`
+		CustomCount       int    `json:"customCount"`
+		CustomValue       string `json:"customValue"`
+		CustomState       string `json:"customState"`
+		RecordingBadge    string `json:"recordingBadge"`
+		IdleBadge         string `json:"idleBadge"`
+		CustomLog         string `json:"customLog"`
+		IconSpanPreserved bool   `json:"iconSpanPreserved"`
+		Live              string `json:"live"`
 	}
 	if err := json.Unmarshal([]byte(raw), &got); err != nil {
 		t.Fatalf("result JSON %q: %v", raw, err)
@@ -186,6 +215,18 @@ func TestSpeechPluginDemoE2E(t *testing.T) {
 	}
 	if got.State != "idle" || got.Value != "hello from plugin-ok" {
 		t.Fatalf("unexpected result: %+v", got)
+	}
+	if got.CustomState != "idle" || got.RecordingBadge != "recording" || got.IdleBadge != "idle" {
+		t.Fatalf("unexpected custom state transitions: %+v", got)
+	}
+	if !strings.HasPrefix(got.CustomValue, "[") || !strings.Contains(got.CustomValue, "] hello from plugin-ok") {
+		t.Fatalf("custom preventDefault timestamp prefix missing: %q", got.CustomValue)
+	}
+	if !strings.Contains(got.CustomLog, "intercepted (preventDefault)") {
+		t.Fatalf("custom event log missing interception entry: %q", got.CustomLog)
+	}
+	if !got.IconSpanPreserved {
+		t.Fatalf("setBtnText stripped .fui-button__icon wrapper from #speech-custom-trigger")
 	}
 }
 
@@ -200,6 +241,7 @@ func TestWhisperWorkerContractE2E(t *testing.T) {
 	if testing.Short() {
 		t.Skip("skipping browser E2E under -short")
 	}
+	resetPluginStateForTest(t)
 
 	runtimeFS := fstest.MapFS{
 		"transformers.web.min.js": {Data: []byte(mockTransformersJS)},
@@ -388,6 +430,7 @@ func TestRealWhisperWASMTranscriptionE2E(t *testing.T) {
 	if runtimeDir == "" || modelDir == "" || wavPath == "" {
 		t.Skip("set GOFASTR_SPEECH_RUNTIME_DIR, GOFASTR_SPEECH_MODEL_DIR, and GOFASTR_SPEECH_WAV to run real Whisper WASM E2E")
 	}
+	resetPluginStateForTest(t)
 
 	p := New(
 		WithRuntime(os.DirFS(runtimeDir)),
@@ -398,6 +441,8 @@ func TestRealWhisperWASMTranscriptionE2E(t *testing.T) {
 
 	ctx, cancel := newChromeContext(t,
 		chromedp.Flag("use-file-for-fake-audio-capture", wavPath),
+		// Enforce process-level offline network isolation across page AND dedicated workers.
+		chromedp.Flag("host-resolver-rules", "MAP * ~NOTFOUND, EXCLUDE 127.0.0.1, EXCLUDE localhost"),
 	)
 	defer cancel()
 
@@ -443,7 +488,7 @@ func TestRealWhisperWASMTranscriptionE2E(t *testing.T) {
     live: (document.getElementById('cui-dictate-status') || {}).textContent || '',
   });
 })().then((r) => { window.__realWhisperResult = r; }, (e) => { window.__realWhisperResult = 'ERROR:' + e.message; });`),
-		chromedp.Poll[chromedp.Void](`window.__realWhisperResult !== 'pending'`),
+		chromedp.Poll[chromedp.Void](`window.__realWhisperResult !== 'pending'`, chromedp.WithPollingTimeout(65*time.Second)),
 	); err != nil {
 		t.Fatalf("chromedp: %v", err)
 	}
@@ -472,6 +517,10 @@ func TestRealWhisperWASMTranscriptionE2E(t *testing.T) {
 }
 
 func TestWhisperWorkerStaticExportWithBasePathE2E(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping browser E2E under -short")
+	}
+	resetPluginStateForTest(t)
 	rtFS := fstest.MapFS{
 		"transformers.web.min.js": {Data: []byte(mockTransformersJS)},
 	}
@@ -505,7 +554,6 @@ func TestWhisperWorkerStaticExportWithBasePathE2E(t *testing.T) {
 	ctx, cancel := newChromeContext(t)
 	defer cancel()
 
-	var raw string
 	if err := chromedp.Do(ctx,
 		chromedp.Navigate(srv.URL+"/docs/"),
 		chromedp.Poll[chromedp.Void](`window.__gofastr && window.__gofastr.loadedModules && window.__gofastr.loadedModules.dictate`),

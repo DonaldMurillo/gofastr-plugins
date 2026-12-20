@@ -15,7 +15,22 @@ import (
 	"github.com/DonaldMurillo/gofastr/core-ui/compute"
 	"github.com/DonaldMurillo/gofastr/core-ui/registry"
 	"github.com/DonaldMurillo/gofastr/core-ui/widget"
+	"github.com/DonaldMurillo/gofastr/framework"
 )
+
+func resetPluginStateForTest(t *testing.T) {
+	t.Helper()
+	initMu.Lock()
+	registeredBlock = nil
+	activeDataBlock.Store(nil)
+	initMu.Unlock()
+	t.Cleanup(func() {
+		initMu.Lock()
+		registeredBlock = nil
+		activeDataBlock.Store(nil)
+		initMu.Unlock()
+	})
+}
 
 func TestInitRequiresModelsAndRuntime(t *testing.T) {
 	if err := New().Init(nil); err == nil || !strings.Contains(err.Error(), "WithModels") {
@@ -56,6 +71,7 @@ func TestManifestValidatesAndDeclaresMicrophoneRequirement(t *testing.T) {
 }
 
 func TestInitRegistersComputeWorkerFSAndDataBlock(t *testing.T) {
+	resetPluginStateForTest(t)
 	runtimeFS := fstest.MapFS{
 		"transformers.web.min.js":     {Data: []byte("export const env = {};")},
 		"ort-wasm-simd-threaded.wasm": {Data: []byte("\x00asm\x01\x00\x00\x00")},
@@ -85,8 +101,8 @@ func TestInitRegistersComputeWorkerFSAndDataBlock(t *testing.T) {
 	if !asset.Module() {
 		t.Fatal("whisper worker must be an ES module worker")
 	}
-	if timeoutMS, hasTimeout := asset.TimeoutMS(); !hasTimeout || timeoutMS != 0 {
-		t.Fatalf("TimeoutMS=(%d,%v) want (0,true) (NoTimeout)", timeoutMS, hasTimeout)
+	if timeoutMS, hasTimeout := asset.TimeoutMS(); !hasTimeout || timeoutMS != DefaultTimeout.Milliseconds() {
+		t.Fatalf("TimeoutMS=(%d,%v) want (%d,true)", timeoutMS, hasTimeout, DefaultTimeout.Milliseconds())
 	}
 
 	// Verify compute FS serves runtime & model files with proper headers.
@@ -151,6 +167,7 @@ func TestMain(m *testing.M) {
 }
 
 func TestInitConfinesDirFSSymlinks(t *testing.T) {
+	resetPluginStateForTest(t)
 	confineOnce.Do(func() {
 		confineBase, confineErr = os.MkdirTemp("", "speech-confine-*")
 	})
@@ -193,5 +210,75 @@ func TestInitConfinesDirFSSymlinks(t *testing.T) {
 	widget.ServeComputeAsset(rec, httptest.NewRequest(http.MethodGet, "/__gofastr/compute/speech-confine-md/escape.txt", nil))
 	if rec.Code == http.StatusOK || strings.Contains(rec.Body.String(), "top-secret") {
 		t.Fatalf("symlink escaped confinement: status=%d body=%q", rec.Code, rec.Body.String())
+	}
+}
+
+func TestInitRejectsConflictingConfigAndFS(t *testing.T) {
+	resetPluginStateForTest(t)
+	rt1 := fstest.MapFS{"transformers.web.min.js": {Data: []byte("export const env = {};")}}
+	md1 := fstest.MapFS{"whisper-tiny.en/config.json": {Data: []byte(`{}`)}}
+	md2 := fstest.MapFS{"whisper-tiny.en/config.json": {Data: []byte(`{"other":true}`)}}
+
+	p1 := New(WithRuntime(rt1), WithModels(md1), WithFSNames("speech-conflict-rt", "speech-conflict-md"))
+	if err := p1.Init(nil); err != nil {
+		t.Fatalf("first Init: %v", err)
+	}
+	// Identical config + identical FS must remain idempotent.
+	pSame := New(WithRuntime(rt1), WithModels(md1), WithFSNames("speech-conflict-rt", "speech-conflict-md"))
+	if err := pSame.Init(nil); err != nil {
+		t.Fatalf("idempotent Init: %v", err)
+	}
+	// Conflicting FS under same name must return an error without panicking.
+	pDiffFS := New(WithRuntime(rt1), WithModels(md2), WithFSNames("speech-conflict-rt", "speech-conflict-md"))
+	if err := pDiffFS.Init(nil); err == nil || !strings.Contains(err.Error(), "different filesystem") {
+		t.Fatalf("expected conflicting FS error, got %v", err)
+	}
+	// Conflicting config must return an error without overwriting the first config.
+	pDiffCfg := New(WithRuntime(rt1), WithModels(md2), WithModel("whisper-base"), WithFSNames("speech-conflict-rt2", "speech-conflict-md2"))
+	if err := pDiffCfg.Init(nil); err == nil || !strings.Contains(err.Error(), "different dictation config") {
+		t.Fatalf("expected conflicting config error, got %v", err)
+	}
+	if blocks := string(registry.DataBlocksHTML()); !strings.Contains(blocks, `"model":"whisper-tiny.en"`) {
+		t.Fatalf("first config was clobbered: %s", blocks)
+	}
+}
+
+func TestDemoPageCSPPreservesTrustedTypesAndSetupState(t *testing.T) {
+	resetPluginStateForTest(t)
+	app := framework.NewApp(framework.WithConfig(framework.AppConfig{Name: "SpeechCSPTest"}))
+	p := New(
+		WithRuntime(fstest.MapFS{}),
+		WithModels(fstest.MapFS{}),
+		WithFSNames("speech-empty-rt", "speech-empty-md"),
+		WithDemoPage(),
+	)
+	app.RegisterPlugin(p)
+	if err := app.InitPlugins(); err != nil {
+		t.Fatalf("InitPlugins: %v", err)
+	}
+	rec := httptest.NewRecorder()
+	app.Router().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, DemoURL, nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET %s status=%d", DemoURL, rec.Code)
+	}
+	csp := rec.Header().Get("Content-Security-Policy")
+	for _, want := range []string{
+		"object-src 'none'",
+		"form-action 'self'",
+		"base-uri 'none'",
+		"frame-ancestors 'self'",
+		"require-trusted-types-for 'script'",
+		"trusted-types gofastr",
+	} {
+		if !strings.Contains(csp, want) {
+			t.Errorf("%s CSP missing %q: %s", DemoURL, want, csp)
+		}
+	}
+	body := rec.Body.String()
+	if !strings.Contains(body, "Whisper runtime and model weights not installed") {
+		t.Errorf("empty-asset demo page missing setup callout")
+	}
+	if !strings.Contains(body, `id="speech-custom-trigger"`) || !strings.Contains(body, "disabled") {
+		t.Errorf("empty-asset demo page should disable dictation controls")
 	}
 }

@@ -41,6 +41,11 @@ func TestExamplePolicySatisfiesEveryDeclaredHostRequirement(t *testing.T) {
 			"boot check stays silent on a MISSING directive, so silence is not proof",
 			examplePermissionsPolicy)
 	}
+	if !strings.Contains(examplePermissionsPolicy, "microphone=(self)") {
+		t.Errorf("PermissionsPolicy %q must grant microphone=(self): speech declares it, and the "+
+			"boot check stays silent on a MISSING directive, so silence is not proof",
+			examplePermissionsPolicy)
+	}
 }
 
 // Teeth. A check that cannot fail would pass just as happily on an app that
@@ -51,7 +56,7 @@ func TestHostRequirementCheckFailsOnTheFrameworkDefault(t *testing.T) {
 	if got == "" {
 		t.Fatalf("policy %q denies the camera and no plugin was reported; the check is inert", denies)
 	}
-	for _, want := range []string{"scanner", "permissions-policy:camera"} {
+	for _, want := range []string{"scanner", "permissions-policy:camera", "speech", "permissions-policy:microphone"} {
 		if !strings.Contains(got, want) {
 			t.Errorf("the warning must name %q so a host knows what to fix; got:\n%s", want, got)
 		}

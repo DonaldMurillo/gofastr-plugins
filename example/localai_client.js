@@ -31,16 +31,30 @@
     try { return el ? JSON.parse(el.textContent || '{}') : {}; } catch (_) { return {}; }
   };
 
-  const renderAttribution = (el, sample) => {
+  const safeHref = (raw) => {
+    try {
+      const u = new URL(String(raw || ''), location.href);
+      if (u.protocol === 'https:' || u.protocol === 'http:') return u.href;
+    } catch (_) {}
+    return null;
+  };
+
+  const renderAttribution = (el, sample, errMsg) => {
     if (!el) return;
     el.textContent = '';
+    if (errMsg) {
+      el.textContent = errMsg;
+      return;
+    }
     if (!sample) {
       el.textContent = 'Local upload — processed only in your browser.';
       return;
     }
     const link = (href, text) => {
+      const clean = safeHref(href);
+      if (!clean) return document.createTextNode(String(text || ''));
       const a = document.createElement('a');
-      a.href = href;
+      a.href = clean;
       a.target = '_blank';
       a.rel = 'noopener noreferrer';
       a.textContent = text;
@@ -90,6 +104,8 @@
     paint(texts, '#f59e0b', '#b45309', (t) => 'OCR: ' + (t.string || ''));
   };
 
+  const isAbortErr = (err) => !!(err && (err.name === 'AbortError' || /abort/i.test(String(err.message || ''))));
+
   const wire = (root) => {
     if (!root || wired.has(root)) return;
     const canvas = root.querySelector('#vision-canvas');
@@ -106,7 +122,56 @@
     wired.add(root);
 
     let baseImageData = null;
+    let imageGen = 0;
     let imageReady = Promise.resolve();
+    let visionAbort = null;
+    let needleAbort = null;
+    const active = () => root.isConnected;
+
+    const resetVisionCards = () => {
+      const av = (readConfig().available) || {};
+      if (av.onnx !== false) {
+        setBadge(onnxBadge, 'idle', 'neutral');
+        setMeter(onnxMeter, 0, 'Ready');
+        if (onnxOut) onnxOut.textContent = 'Click Analyze image…';
+      }
+      if (av.mirage !== false) {
+        setBadge(cactusBadge, 'idle', 'neutral');
+        setMeter(cactusMeter, 0, 'Ready');
+        if (cactusOut) cactusOut.textContent = 'Click Analyze image…';
+      }
+    };
+
+    const clearCanvas = () => {
+      const ctx = canvas.getContext('2d');
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+      baseImageData = null;
+    };
+
+    const cancelVision = () => {
+      if (visionAbort) {
+        visionAbort.abort();
+        visionAbort = null;
+      }
+    };
+
+    const cancelAll = () => {
+      cancelVision();
+      if (needleAbort) {
+        needleAbort.abort();
+        needleAbort = null;
+      }
+    };
+
+    const onLeave = () => {
+      cancelAll();
+      if (!active()) {
+        window.removeEventListener('gofastr:navigate', onLeave);
+        window.removeEventListener('pagehide', onLeave);
+      }
+    };
+    window.addEventListener('gofastr:navigate', onLeave);
+    window.addEventListener('pagehide', onLeave);
 
     const drawImgToCanvas = (img) => {
       const maxSide = 600;
@@ -118,27 +183,40 @@
       baseImageData = ctx.getImageData(0, 0, canvas.width, canvas.height);
     };
 
-    const loadURL = (url, sampleMeta) => {
+    const loadImage = (src, sampleMeta, revokeAfter) => {
+      const gen = ++imageGen;
+      cancelVision();
+      clearCanvas();
+      resetVisionCards();
       renderAttribution(attrEl, sampleMeta);
-      imageReady = new Promise((resolve) => {
+      const p = new Promise((resolve, reject) => {
         const img = new Image();
-        img.onload = () => { drawImgToCanvas(img); resolve(); };
-        img.onerror = () => resolve();
-        img.src = url;
+        img.onload = () => {
+          if (revokeAfter) URL.revokeObjectURL(src);
+          if (gen !== imageGen || !active()) { resolve(); return; }
+          drawImgToCanvas(img);
+          resolve();
+        };
+        img.onerror = () => {
+          if (revokeAfter) URL.revokeObjectURL(src);
+          if (gen !== imageGen || !active()) { resolve(); return; }
+          clearCanvas();
+          const msg = 'Could not decode the selected image. Choose a PNG, JPEG, or WebP file.';
+          renderAttribution(attrEl, null, msg);
+          reject(new Error(msg));
+        };
+        img.src = src;
       });
-      return imageReady;
+      // Prevent unhandled rejection if load fails before Analyze is clicked.
+      p.catch(() => {});
+      imageReady = p;
+      return p;
     };
 
+    const loadURL = (url, sampleMeta) => loadImage(url, sampleMeta, false);
     const loadFile = (file) => {
       if (!file) return;
-      renderAttribution(attrEl, null);
-      const url = URL.createObjectURL(file);
-      imageReady = new Promise((resolve) => {
-        const img = new Image();
-        img.onload = () => { URL.revokeObjectURL(url); drawImgToCanvas(img); resolve(); };
-        img.onerror = () => { URL.revokeObjectURL(url); resolve(); };
-        img.src = url;
-      });
+      loadImage(URL.createObjectURL(file), null, true);
     };
 
     const cfg = readConfig();
@@ -157,10 +235,7 @@
     }
 
     const extractPixels = () => {
-      if (!baseImageData) {
-        const ctx = canvas.getContext('2d');
-        baseImageData = ctx.getImageData(0, 0, canvas.width, canvas.height);
-      }
+      if (!baseImageData) throw new Error('No decoded image available — pick a sample or upload a valid image.');
       const { data, width, height } = baseImageData;
       const rgba = new Uint8ClampedArray(data);
       const rgb = new Uint8Array(width * height * 3);
@@ -172,7 +247,13 @@
       return { rgba, rgb, width, height };
     };
 
-    const runOnnx = async (curCfg, rgba, width, height) => {
+    const runOnnx = async (curCfg, rgba, width, height, runGen, signal) => {
+      if (curCfg.available && curCfg.available.onnx === false) {
+        setBadge(onnxBadge, 'unavailable', 'neutral');
+        setMeter(onnxMeter, 0, 'Set GOFASTR_SPEECH_RUNTIME_DIR and GOFASTR_VISION_MODEL_DIR');
+        if (onnxOut) onnxOut.textContent = 'Unavailable: ONNX runtime or mobilenetv4 weights not mounted.';
+        return;
+      }
       setBadge(onnxBadge, 'loading', 'info');
       setMeter(onnxMeter, null, 'Starting ONNX worker…');
       try {
@@ -184,31 +265,40 @@
           config: curCfg.onnxConfig,
           topk: 5,
         }, {
+          signal,
           transfer: [rgba.buffer],
           onProgress: (ev) => {
-            if (!ev) return;
+            if (!ev || runGen !== imageGen || !active()) return;
             if (ev.status === 'running') {
               setBadge(onnxBadge, 'running', 'warning');
               setMeter(onnxMeter, null, 'Running MobileNetV4…');
             } else if (typeof ev.progress === 'number') {
-              const name = (ev.file || 'model').split('/').pop();
+              const name = (ev.file || '').split('/').pop() || 'model';
               setBadge(onnxBadge, 'loading', 'info');
               setMeter(onnxMeter, ev.progress, 'Loading ' + name + ' · ' + Math.round(ev.progress) + '%');
             }
           },
         });
+        if (runGen !== imageGen || !active()) return;
         const top = (res.labels || []).map((x, i) => (i + 1) + '. ' + x.label + ' (' + (x.score * 100).toFixed(1) + '%)');
         setBadge(onnxBadge, res.ms + ' ms', 'success');
         setMeter(onnxMeter, 100, (res.labels && res.labels[0]) ? res.labels[0].label : 'Done');
         if (onnxOut) onnxOut.textContent = top.length ? top.join('\n') : 'No predictions';
       } catch (err) {
+        if (runGen !== imageGen || !active() || isAbortErr(err)) return;
         setBadge(onnxBadge, 'error', 'danger');
         setMeter(onnxMeter, 0, String((err && err.message) || err));
         if (onnxOut) onnxOut.textContent = 'Error: ' + String((err && err.message) || err);
       }
     };
 
-    const runCactus = async (curCfg, rgb, width, height) => {
+    const runCactus = async (curCfg, rgb, width, height, runGen, signal) => {
+      if (curCfg.available && curCfg.available.mirage === false) {
+        setBadge(cactusBadge, 'unavailable', 'neutral');
+        setMeter(cactusMeter, 0, 'Set GOFASTR_CACTUS_RUNTIME_DIR and GOFASTR_CACTUS_MODEL_DIR');
+        if (cactusOut) cactusOut.textContent = 'Unavailable: Cactus runtime or mirage.cact not mounted.';
+        return;
+      }
       setBadge(cactusBadge, 'loading', 'info');
       setMeter(cactusMeter, null, 'Loading Cactus WASM…');
       try {
@@ -220,19 +310,21 @@
           language: 'en',
           config: curCfg.cactusConfig,
         }, {
+          signal,
           transfer: [rgb.buffer],
           onProgress: (ev) => {
-            if (!ev) return;
+            if (!ev || runGen !== imageGen || !active()) return;
             if (ev.status === 'running') {
               setBadge(cactusBadge, 'running', 'warning');
               setMeter(cactusMeter, null, 'Running Cactus Mirage…');
             } else if (typeof ev.progress === 'number') {
-              const name = (ev.file || 'mirage.cact').split('/').pop();
+              const name = (ev.file || '').split('/').pop() || 'mirage.cact';
               setBadge(cactusBadge, 'loading', 'info');
               setMeter(cactusMeter, ev.progress, 'Loading ' + name + ' · ' + Math.round(ev.progress) + '%');
             }
           },
         });
+        if (runGen !== imageGen || !active()) return;
         const parsed = res.parsed || {};
         drawBoxes(canvas, baseImageData, parsed.objects || [], parsed.text || []);
         const objCount = Array.isArray(parsed.objects) ? parsed.objects.length : 0;
@@ -247,29 +339,48 @@
         setMeter(cactusMeter, 100, objCount + ' objects' + (ocrCount ? ' · ' + ocrCount + ' OCR' : ''));
         if (cactusOut) cactusOut.textContent = JSON.stringify(summary, null, 2);
       } catch (err) {
+        if (runGen !== imageGen || !active() || isAbortErr(err)) return;
         setBadge(cactusBadge, 'error', 'danger');
         setMeter(cactusMeter, 0, String((err && err.message) || err));
         if (cactusOut) cactusOut.textContent = 'Error: ' + String((err && err.message) || err);
       }
     };
 
-    let busy = false;
+    let visionRunSeq = 0;
     runBothBtn.addEventListener('click', async () => {
-      if (busy) return;
-      busy = true;
+      cancelVision();
+      const mySeq = ++visionRunSeq;
+      const runGen = imageGen;
+      const ctrl = new AbortController();
+      visionAbort = ctrl;
       runBothBtn.disabled = true;
       try {
         await imageReady;
+        if (runGen !== imageGen || ctrl.signal.aborted || !active()) return;
         await NS.loadModule('compute');
+        if (runGen !== imageGen || ctrl.signal.aborted || !active()) return;
         const curCfg = readConfig();
         const { rgba, rgb, width, height } = extractPixels();
         await Promise.all([
-          runOnnx(curCfg, rgba, width, height),
-          runCactus(curCfg, rgb, width, height),
+          runOnnx(curCfg, rgba, width, height, runGen, ctrl.signal),
+          runCactus(curCfg, rgb, width, height, runGen, ctrl.signal),
         ]);
+      } catch (err) {
+        if (runGen === imageGen && !ctrl.signal.aborted && active()) {
+          const msg = String((err && err.message) || err);
+          setBadge(onnxBadge, 'error', 'danger');
+          setMeter(onnxMeter, 0, msg);
+          if (onnxOut) onnxOut.textContent = 'Error: ' + msg;
+          setBadge(cactusBadge, 'error', 'danger');
+          setMeter(cactusMeter, 0, msg);
+          if (cactusOut) cactusOut.textContent = 'Error: ' + msg;
+        }
       } finally {
-        busy = false;
-        runBothBtn.disabled = false;
+        if (visionAbort === ctrl) visionAbort = null;
+        if (mySeq === visionRunSeq && active()) {
+          const av = (readConfig().available) || {};
+          runBothBtn.disabled = av.onnx === false && av.mirage === false;
+        }
       }
     });
 
@@ -321,35 +432,47 @@
       }
     }
     if (needleRunBtn && needlePrompt) {
-      let needleBusy = false;
+      let needleRunSeq = 0;
       needleRunBtn.addEventListener('click', async () => {
         const prompt = (needlePrompt.value || '').trim();
-        if (needleBusy || !prompt) return;
-        needleBusy = true;
+        if (!prompt) return;
+        const curCfg = readConfig();
+        if (curCfg.available && curCfg.available.needle === false) {
+          setBadge(needleBadge, 'unavailable', 'neutral');
+          setMeter(needleMeter, 0, 'Set GOFASTR_CACTUS_RUNTIME_DIR and GOFASTR_CACTUS_MODEL_DIR');
+          if (needleOut) needleOut.textContent = 'Unavailable: Cactus runtime or needle3.cact not mounted.';
+          return;
+        }
+        if (needleAbort) needleAbort.abort();
+        const mySeq = ++needleRunSeq;
+        const ctrl = new AbortController();
+        needleAbort = ctrl;
         needleRunBtn.disabled = true;
         setBadge(needleBadge, 'loading', 'info');
         setMeter(needleMeter, null, 'Loading Needle 3…');
         try {
           await NS.loadModule('compute');
-          const curCfg = readConfig();
+          if (ctrl.signal.aborted || !active()) return;
           const res = await NS.compute.task(curCfg.cactusWorker, 'complete', {
             prompt,
             tools: needleTools,
             modelFile: curCfg.needleModel || 'needle3.cact',
             config: curCfg.cactusConfig,
           }, {
+            signal: ctrl.signal,
             onProgress: (ev) => {
-              if (!ev) return;
+              if (!ev || ctrl.signal.aborted || !active()) return;
               if (ev.status === 'running') {
                 setBadge(needleBadge, 'running', 'warning');
                 setMeter(needleMeter, null, 'Running Needle 3…');
               } else if (typeof ev.progress === 'number') {
-                const name = (ev.file || 'needle3.cact').split('/').pop();
+                const name = (ev.file || '').split('/').pop() || 'needle3.cact';
                 setBadge(needleBadge, 'loading', 'info');
                 setMeter(needleMeter, ev.progress, 'Loading ' + name + ' · ' + Math.round(ev.progress) + '%');
               }
             },
           });
+          if (ctrl.signal.aborted || !active()) return;
           const p = res.parsed || {};
           const calls = Array.isArray(p.function_calls) ? p.function_calls : [];
           const tps = typeof p.decode_tps === 'number' && p.decode_tps > 0 ? ' · ' + Math.round(p.decode_tps) + ' tok/s' : '';
@@ -364,12 +487,16 @@
             }, null, 2);
           }
         } catch (err) {
+          if (ctrl.signal.aborted || !active() || isAbortErr(err)) return;
           setBadge(needleBadge, 'error', 'danger');
           setMeter(needleMeter, 0, String((err && err.message) || err));
           if (needleOut) needleOut.textContent = 'Error: ' + String((err && err.message) || err);
         } finally {
-          needleBusy = false;
-          needleRunBtn.disabled = false;
+          if (needleAbort === ctrl) needleAbort = null;
+          if (mySeq === needleRunSeq && active()) {
+            const av = (readConfig().available) || {};
+            needleRunBtn.disabled = av.needle === false;
+          }
         }
       });
     }
