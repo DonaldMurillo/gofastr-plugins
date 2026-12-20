@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/chromedp/cdproto/cdp"
 	"github.com/chromedp/cdproto/log"
 	"github.com/chromedp/cdproto/runtime"
 	"github.com/chromedp/chromedp"
@@ -183,7 +184,7 @@ func (c *consoleCapture) handle(ev interface{}) {
 		c.entries = append(c.entries, *e.Entry)
 		// CSP violations: source security or violation, OR text mentions
 		// Content-Security-Policy. These are the spike's load-bearing signals.
-		if e.Entry.Source == log.SourceSecurity || e.Entry.Source == log.SourceViolation ||
+		if e.Entry.Source == log.EntrySourceSecurity || e.Entry.Source == log.EntrySourceViolation ||
 			strings.Contains(strings.ToLower(e.Entry.Text), "content security policy") ||
 			strings.Contains(e.Entry.Text, "CSP") {
 			c.cspViol = append(c.cspViol, fmt.Sprintf("[%s/%s] %s", e.Entry.Source, e.Entry.Level, e.Entry.Text))
@@ -235,7 +236,7 @@ func newChrome(t *testing.T) (context.Context, context.CancelFunc) {
 		)...,
 	)
 	ctx, cancelCtx := chromedp.NewContext(allocCtx)
-	if err := chromedp.Run(ctx); err != nil {
+	if err := chromedp.Do(ctx); err != nil {
 		cancelCtx()
 		cancelAlloc()
 		t.Fatalf("chrome start (is Chrome installed?): %v", err)
@@ -280,14 +281,16 @@ func TestRenderInOpaqueFrame(t *testing.T) {
 	ctx, cancel := newChrome(t)
 	defer cancel()
 	cap := &consoleCapture{}
-	chromedp.ListenTarget(ctx, cap.handle)
+	if err := chromedp.Listen(ctx, cap.handle); err != nil {
+		t.Fatalf("listen: %v", err)
+	}
 
 	// Enable the Log domain so CSP/security entries arrive as log.EventEntryAdded.
-	if err := chromedp.Run(ctx, log.Enable()); err != nil {
+	if _, err := chromedp.Call(ctx, log.Enable, cdp.Empty{}); err != nil {
 		t.Fatalf("log.Enable: %v", err)
 	}
 
-	if err := chromedp.Run(ctx, chromedp.Navigate(srv.URL+DemoURL)); err != nil {
+	if err := chromedp.Do(ctx, chromedp.Navigate(srv.URL+DemoURL)); err != nil {
 		t.Fatalf("navigate: %v", err)
 	}
 
@@ -313,18 +316,18 @@ func TestRenderInOpaqueFrame(t *testing.T) {
 	}
 
 	// Read the mirrored stats off the iframe element in the parent.
-	var stats struct {
+	type renderStats struct {
 		Text         string  `json:"text"`
 		PageCount    float64 `json:"pageCount"`
 		NonBlank     bool    `json:"nonBlank"`
 		NonWhitePx   float64 `json:"nonWhitePixels"`
 		PdfjsVersion string  `json:"pdfjsVersion"`
 	}
-	if err := chromedp.Run(ctx, chromedp.Evaluate(
+	stats, err := chromedp.Run(ctx, chromedp.Evaluate[renderStats](
 		`(function(){var f=document.querySelector('iframe');return {
 			text:f.__pdfText, pageCount:f.__pdfPageCount, nonBlank:f.__pdfNonBlank,
-			nonWhitePixels:f.__pdfNonWhitePixels, pdfjsVersion:f.__pdfPdfjsVersion};})()`,
-		&stats)); err != nil {
+			nonWhitePixels:f.__pdfNonWhitePixels, pdfjsVersion:f.__pdfPdfjsVersion};})()`))
+	if err != nil {
 		t.Fatalf("read stats: %v", err)
 	}
 
@@ -345,14 +348,14 @@ func TestRenderInOpaqueFrame(t *testing.T) {
 	//      de-opaques the frame (a stray allow-same-origin, a sandbox leak)
 	//      silently goes green — the whole cage would be an untested
 	//      assumption. This is the single most important check in the package.
-	var probes struct {
+	type probeStats struct {
 		CookieEmpty    bool `json:"cookieEmpty"`
 		ParentBlocked  bool `json:"parentBlocked"`
 		StorageBlocked bool `json:"storageBlocked"`
 	}
-	if err := chromedp.Run(ctx, chromedp.Evaluate(
-		`(function(){var f=document.querySelector('iframe');return f.__pdfProbes||{};})()`,
-		&probes)); err != nil {
+	probes, err := chromedp.Run(ctx, chromedp.Evaluate[probeStats](
+		`(function(){var f=document.querySelector('iframe');return f.__pdfProbes||{};})()`))
+	if err != nil {
 		t.Fatalf("read isolation probes: %v", err)
 	}
 	if !probes.CookieEmpty || !probes.ParentBlocked || !probes.StorageBlocked {
@@ -391,15 +394,15 @@ func TestRenderInOpaqueFrame(t *testing.T) {
 	// (d) Empirically confirm what the sandbox blocks (download/print/clipboard).
 	// None of these work in-frame under sandbox="allow-scripts" alone — they must
 	// be HOST capabilities over the bridge (the brief's finding #5).
-	var caps struct {
+	type capStats struct {
 		HasPrint       bool     `json:"hasPrint"`
 		ClipboardWrite string   `json:"clipboardWrite"`
 		Allowed        []string `json:"allowedFeatures"`
 		Origin         string   `json:"origin"`
 	}
-	if err := chromedp.Run(ctx, chromedp.Evaluate(
-		`(function(){var f=document.querySelector('iframe');return f.__pdfCaps||null;})()`,
-		&caps)); err != nil {
+	caps, err := chromedp.Run(ctx, chromedp.Evaluate[capStats](
+		`(function(){var f=document.querySelector('iframe');return f.__pdfCaps||null;})()`))
+	if err != nil {
 		t.Logf("read caps: %v", err)
 	}
 	t.Logf("frame caps: hasPrint=%v clipboardWrite=%q origin=%q", caps.HasPrint, caps.ClipboardWrite, caps.Origin)
@@ -438,8 +441,8 @@ func waitTrue(ctx context.Context, t *testing.T, expr string, timeout time.Durat
 	t.Helper()
 	deadline := time.Now().Add(timeout)
 	for time.Now().Before(deadline) {
-		var raw interface{}
-		if err := chromedp.Run(ctx, chromedp.Evaluate(expr, &raw)); err != nil {
+		raw, err := chromedp.Run(ctx, chromedp.Evaluate[any](expr))
+		if err != nil {
 			t.Fatalf("poll evaluate: %v", err)
 		}
 		if m, ok := raw.(map[string]interface{}); ok && m != nil {
@@ -512,8 +515,8 @@ func frameDiagnostics(ctx context.Context) string {
 		out.broker = typeof window.__gofastrPluginHost;
 		return out;
 	})()`
-	var raw interface{}
-	if err := chromedp.Run(ctx, chromedp.Evaluate(expr, &raw)); err != nil {
+	raw, err := chromedp.Run(ctx, chromedp.Evaluate[any](expr))
+	if err != nil {
 		return fmt.Sprintf("(frame diagnostics unavailable: %v)", err)
 	}
 	b, err := json.MarshalIndent(raw, "", "  ")

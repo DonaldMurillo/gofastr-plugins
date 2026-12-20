@@ -77,7 +77,7 @@ func newChrome(t *testing.T) (context.Context, context.CancelFunc) {
 	)
 	ctx, cancelCtx := chromedp.NewContext(allocCtx)
 	// Warm up the browser so the first Run has a live target.
-	if err := chromedp.Run(ctx); err != nil {
+	if err := chromedp.Do(ctx); err != nil {
 		cancelCtx()
 		cancelAlloc()
 		t.Fatalf("chrome start (is Chrome installed?): %v", err)
@@ -87,8 +87,8 @@ func newChrome(t *testing.T) (context.Context, context.CancelFunc) {
 
 // evalJSON evaluates expr in the PARENT frame and unmarshals the result.
 func evalJSON(ctx context.Context, expr string, out any) error {
-	var raw []byte
-	if err := chromedp.Run(ctx, chromedp.Evaluate(expr, &raw)); err != nil {
+	raw, err := chromedp.Run(ctx, chromedp.Evaluate[json.RawMessage](expr))
+	if err != nil {
 		return err
 	}
 	if len(raw) == 0 || string(raw) == "null" {
@@ -114,8 +114,8 @@ func waitEditorSettled(ctx context.Context, t *testing.T, timeout time.Duration)
 	var last float64 = -1
 	stable := 0
 	for time.Now().Before(deadline) {
-		var h float64
-		if err := chromedp.Run(ctx, chromedp.Evaluate(expr, &h)); err != nil {
+		h, err := chromedp.Run(ctx, chromedp.Evaluate[float64](expr))
+		if err != nil {
 			t.Fatalf("measuring the editor iframe: %v", err)
 		}
 		if h > 0 && h == last {
@@ -211,8 +211,7 @@ func editorPoint(ctx context.Context, t *testing.T, block, wantY string) []float
 func pollTrue(ctx context.Context, expr string, timeout time.Duration) bool {
 	deadline := time.Now().Add(timeout)
 	for time.Now().Before(deadline) {
-		var ok bool
-		_ = chromedp.Run(ctx, chromedp.Evaluate(expr, &ok))
+		ok, _ := chromedp.Run(ctx, chromedp.Evaluate[bool](expr))
 		if ok {
 			return true
 		}
@@ -228,7 +227,7 @@ func TestPhase0SmokeGate(t *testing.T) {
 	defer cancel()
 
 	// Load the self-contained demo page.
-	if err := chromedp.Run(ctx, chromedp.Navigate(srv.URL+"/richtext")); err != nil {
+	if err := chromedp.Do(ctx, chromedp.Navigate(srv.URL+"/richtext")); err != nil {
 		t.Fatalf("navigate: %v", err)
 	}
 
@@ -240,9 +239,9 @@ func TestPhase0SmokeGate(t *testing.T) {
 	}
 
 	// --- T1: sandbox attributes (the load-bearing isolation assertion) ---
-	var sandbox string
-	if err := chromedp.Run(ctx, chromedp.Evaluate(
-		`document.querySelector('iframe').getAttribute('sandbox')`, &sandbox)); err != nil {
+	sandbox, err := chromedp.Run(ctx, chromedp.Evaluate[string](
+		`document.querySelector('iframe').getAttribute('sandbox')`))
+	if err != nil {
 		t.Fatalf("read sandbox: %v", err)
 	}
 	if sandbox != "allow-scripts" {
@@ -253,9 +252,9 @@ func TestPhase0SmokeGate(t *testing.T) {
 	}
 
 	// --- T2: parent cannot reach into the opaque frame ---
-	var contentDocNull bool
-	if err := chromedp.Run(ctx, chromedp.Evaluate(
-		`document.querySelector('iframe').contentDocument === null`, &contentDocNull)); err != nil {
+	contentDocNull, err := chromedp.Run(ctx, chromedp.Evaluate[bool](
+		`document.querySelector('iframe').contentDocument === null`))
+	if err != nil {
 		t.Fatalf("read contentDocument: %v", err)
 	}
 	if !contentDocNull {
@@ -296,12 +295,10 @@ func TestPhase0SmokeGate(t *testing.T) {
 			5*time.Second)
 	}
 	if !typed {
-		var got string
-		_ = chromedp.Run(ctx, chromedp.Evaluate(`(document.querySelector('input[name=body_json]')||{}).value||''`, &got))
+		got, _ := chromedp.Run(ctx, chromedp.Evaluate[string](`(document.querySelector('input[name=body_json]')||{}).value||''`))
 		t.Errorf("T4: typed text did not reach host body_json field. got=%q", truncate(got, 200))
 	}
-	var md string
-	_ = chromedp.Run(ctx, chromedp.Evaluate(`(document.querySelector('input[name=body_md]')||{}).value||''`, &md))
+	md, _ := chromedp.Run(ctx, chromedp.Evaluate[string](`(document.querySelector('input[name=body_md]')||{}).value||''`))
 	if !strings.Contains(md, "Hello world") {
 		t.Errorf("T4: body_md did not contain the text. got=%q", truncate(md, 200))
 	}
@@ -347,7 +344,7 @@ func focusAndType(t *testing.T, ctx context.Context, text string) {
 		&xy); err != nil || len(xy) != 2 {
 		t.Fatalf("focus: iframe rect: %v", err)
 	}
-	if err := chromedp.Run(ctx,
+	if err := chromedp.Do(ctx,
 		chromedp.MouseClickXY(xy[0], xy[1]),
 		chromedp.Sleep(150*time.Millisecond),
 		chromedp.KeyEvent(text),
@@ -366,12 +363,12 @@ func typeManyForLatency(t *testing.T, ctx context.Context, n int) {
 	var xy []float64
 	_ = evalJSON(ctx, `(()=>{const f=document.querySelector('iframe');f.scrollIntoView({block:'center'});const r=f.getBoundingClientRect();return [r.x+r.width/2, r.y + Math.min(r.height - 16, r.height*0.7)];})()`, &xy)
 	if len(xy) == 2 {
-		_ = chromedp.Run(ctx, chromedp.MouseClickXY(xy[0], xy[1]), chromedp.Sleep(100*time.Millisecond))
+		_ = chromedp.Do(ctx, chromedp.MouseClickXY(xy[0], xy[1]), chromedp.Sleep(100*time.Millisecond))
 	}
 	for i := 0; i < n; i++ {
-		_ = chromedp.Run(ctx, chromedp.KeyEvent("a"), chromedp.Sleep(6*time.Millisecond))
+		_ = chromedp.Do(ctx, chromedp.KeyEvent("a"), chromedp.Sleep(6*time.Millisecond))
 	}
-	_ = chromedp.Run(ctx, chromedp.Sleep(300*time.Millisecond))
+	_ = chromedp.Do(ctx, chromedp.Sleep(300*time.Millisecond))
 }
 
 // testThemeSync reads a --color token's light value, flips the demo dark toggle,
@@ -379,17 +376,14 @@ func typeManyForLatency(t *testing.T, ctx context.Context, n int) {
 func testThemeSync(t *testing.T, ctx context.Context) {
 	t.Helper()
 	// Pick a --color-* name that resolves non-empty on the host root.
-	var name string
-	_ = chromedp.Run(ctx, chromedp.Evaluate(
-		`(()=>{const cs=getComputedStyle(document.documentElement);for(const n of ['--color-accent','--color-primary','--color-background','--color-text']){if(cs.getPropertyValue(n).trim())return n;}return '';})()`,
-		&name))
+	name, _ := chromedp.Run(ctx, chromedp.Evaluate[string](
+		`(()=>{const cs=getComputedStyle(document.documentElement);for(const n of ['--color-accent','--color-primary','--color-background','--color-text']){if(cs.getPropertyValue(n).trim())return n;}return '';})()`))
 	if name == "" {
 		t.Log("T6: no known --color token resolved on host; skipping theme-sync assertion")
 		return
 	}
-	var hostLight string
-	_ = chromedp.Run(ctx, chromedp.Evaluate(
-		fmt.Sprintf(`getComputedStyle(document.documentElement).getPropertyValue(%q).trim()`, name), &hostLight))
+	hostLight, _ := chromedp.Run(ctx, chromedp.Evaluate[string](
+		fmt.Sprintf(`getComputedStyle(document.documentElement).getPropertyValue(%q).trim()`, name)))
 
 	// The frame should have reported the same value it resolved (light).
 	var theme struct {
@@ -405,16 +399,15 @@ func testThemeSync(t *testing.T, ctx context.Context) {
 	}
 
 	// Flip to dark and confirm both host and frame values change together.
-	if err := chromedp.Run(ctx,
-		chromedp.Click(`#fui-scheme-toggle`, chromedp.ByID),
+	if err := chromedp.Do(ctx,
+		chromedp.Click(chromedp.ID("fui-scheme-toggle")),
 		chromedp.Sleep(400*time.Millisecond),
 	); err != nil {
 		t.Logf("T6: toggle click failed: %v (skipping dark assertion)", err)
 		return
 	}
-	var hostDark string
-	_ = chromedp.Run(ctx, chromedp.Evaluate(
-		fmt.Sprintf(`getComputedStyle(document.documentElement).getPropertyValue(%q).trim()`, name), &hostDark))
+	hostDark, _ := chromedp.Run(ctx, chromedp.Evaluate[string](
+		fmt.Sprintf(`getComputedStyle(document.documentElement).getPropertyValue(%q).trim()`, name)))
 	var theme2 struct {
 		Scheme string            `json:"scheme"`
 		Sample map[string]string `json:"sample"`
