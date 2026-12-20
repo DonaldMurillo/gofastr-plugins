@@ -16,13 +16,23 @@ import (
 // sees. chromedp.KeyEvent("\r") inserts a newline WITHOUT a proper Enter keydown,
 // so slash-menu / toolbar Enter handling wouldn't fire.
 func pressEnter(ctx context.Context) error {
-	d := input.DispatchKeyEvent(input.KeyRawDown).WithKey("Enter").WithCode("Enter").
-		WithWindowsVirtualKeyCode(13).WithNativeVirtualKeyCode(13)
-	if err := d.Do(ctx); err != nil {
+	if _, err := chromedp.Call(ctx, input.DispatchKeyEvent, input.DispatchKeyEventParams{
+		Type:                  input.DispatchKeyEventTypeRawKeyDown,
+		Key:                   "Enter",
+		Code:                  "Enter",
+		WindowsVirtualKeyCode: 13,
+		NativeVirtualKeyCode:  13,
+	}); err != nil {
 		return err
 	}
-	return input.DispatchKeyEvent(input.KeyUp).WithKey("Enter").WithCode("Enter").
-		WithWindowsVirtualKeyCode(13).WithNativeVirtualKeyCode(13).Do(ctx)
+	_, err := chromedp.Call(ctx, input.DispatchKeyEvent, input.DispatchKeyEventParams{
+		Type:                  input.DispatchKeyEventTypeKeyUp,
+		Key:                   "Enter",
+		Code:                  "Enter",
+		WindowsVirtualKeyCode: 13,
+		NativeVirtualKeyCode:  13,
+	})
+	return err
 }
 
 // TestEditorUIGestures drives the real editor chrome inside the sandboxed iframe:
@@ -40,48 +50,48 @@ func TestEditorUIGestures(t *testing.T) {
 	ctx, cancel := newChrome(t)
 	defer cancel()
 
-	if err := chromedp.Run(ctx, chromedp.Navigate(srv.URL+"/richtext")); err != nil {
+	if err := chromedp.Do(ctx, chromedp.Navigate(srv.URL+"/richtext")); err != nil {
 		t.Fatalf("navigate: %v", err)
 	}
 	if !pollTrue(ctx, `!!(document.querySelector('iframe') && document.querySelector('iframe').__richtextReady === true)`, 10*time.Second) {
 		t.Fatal("editor never ready")
 	}
 	xy := editorClickXY(ctx, t, 64)
-	if err := chromedp.Run(ctx, chromedp.MouseClickXY(xy[0], xy[1]), chromedp.Sleep(200*time.Millisecond)); err != nil {
+	if err := chromedp.Do(ctx, chromedp.MouseClickXY(xy[0], xy[1]), chromedp.Sleep(200*time.Millisecond)); err != nil {
 		t.Fatalf("focus: %v", err)
 	}
 
+	enterAction := chromedp.Func(func(ctx context.Context, _ *chromedp.Target) error { return pressEnter(ctx) })
 	// slashInsert opens the slash menu, filters to a block, commits with Enter.
 	slashInsert := func(query string) {
-		_ = chromedp.Run(ctx,
+		_ = chromedp.Do(ctx,
 			chromedp.KeyEvent("/"), chromedp.Sleep(120*time.Millisecond),
 			chromedp.KeyEvent(query), chromedp.Sleep(200*time.Millisecond),
-			chromedp.ActionFunc(pressEnter), chromedp.Sleep(300*time.Millisecond),
+			enterAction, chromedp.Sleep(300*time.Millisecond),
 		)
 	}
 	// escapeToNewLine drops out of the current block to a fresh top-level line.
 	escapeToNewLine := func() {
-		_ = chromedp.Run(ctx,
+		_ = chromedp.Do(ctx,
 			chromedp.KeyEvent(kb.ArrowDown), chromedp.KeyEvent(kb.ArrowDown),
 			chromedp.KeyEvent(kb.End), chromedp.Sleep(60*time.Millisecond),
-			chromedp.ActionFunc(pressEnter), chromedp.Sleep(120*time.Millisecond),
+			enterAction, chromedp.Sleep(120*time.Millisecond),
 		)
 	}
 
 	slashInsert("callout")
-	_ = chromedp.Run(ctx, chromedp.KeyEvent("Heads up — isolated editor."), chromedp.Sleep(150*time.Millisecond))
+	_ = chromedp.Do(ctx, chromedp.KeyEvent("Heads up — isolated editor."), chromedp.Sleep(150*time.Millisecond))
 	escapeToNewLine()
 
 	slashInsert("table")
 	escapeToNewLine()
 
 	slashInsert("code")
-	_ = chromedp.Run(ctx, chromedp.KeyEvent("const answer = 42"), chromedp.Sleep(200*time.Millisecond))
+	_ = chromedp.Do(ctx, chromedp.KeyEvent("const answer = 42"), chromedp.Sleep(200*time.Millisecond))
 
 	// Read the canonical JSON that crossed the boundary.
-	_ = chromedp.Run(ctx, chromedp.Sleep(500*time.Millisecond))
-	var js string
-	_ = chromedp.Run(ctx, chromedp.Evaluate(`(document.querySelector('input[name=body_json]')||{}).value||''`, &js))
+	_ = chromedp.Do(ctx, chromedp.Sleep(500*time.Millisecond))
+	js, _ := chromedp.Run(ctx, chromedp.Evaluate[string](`(document.querySelector('input[name=body_json]')||{}).value||''`))
 	t.Logf("DOC JSON (len=%d): %s", len(js), truncate(js, 1400))
 
 	// The slash menu inserted a callout, a full table, and a code block — all

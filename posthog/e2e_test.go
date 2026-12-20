@@ -67,6 +67,7 @@ import (
 	uitheme "github.com/DonaldMurillo/gofastr/framework/ui/theme"
 	"github.com/DonaldMurillo/gofastr/framework/uihost"
 	_ "github.com/DonaldMurillo/gofastr/sqlite/stdlib"
+	"github.com/chromedp/cdproto/cdp"
 	"github.com/chromedp/cdproto/page"
 	"github.com/chromedp/chromedp"
 )
@@ -536,7 +537,7 @@ func e2eBrowserCtx(t *testing.T) context.Context {
 		)
 		allocCtx, allocCancel := chromedp.NewExecAllocator(context.Background(), opts...)
 		browserCtx, browserCancel := chromedp.NewContext(allocCtx)
-		if err := chromedp.Run(browserCtx); err != nil {
+		if err := chromedp.Do(browserCtx); err != nil {
 			browserErr = err
 			browserCancel()
 			allocCancel()
@@ -553,7 +554,7 @@ func e2eBrowserCtx(t *testing.T) context.Context {
 	t.Cleanup(cancel)
 	// Foreground the tab: Chrome throttles background tabs, which would
 	// starve every timing-sensitive assertion here.
-	if err := chromedp.Run(ctx, page.BringToFront()); err != nil {
+	if _, err := chromedp.Call(ctx, page.BringToFront, cdp.Empty{}); err != nil {
 		t.Fatalf("bring tab to front: %v", err)
 	}
 	return ctx
@@ -594,9 +595,9 @@ func TestMain(m *testing.M) {
 // navigate loads a full page and waits for first paint.
 func navigate(t *testing.T, ctx context.Context, target string) {
 	t.Helper()
-	if err := chromedp.Run(ctx,
+	if err := chromedp.Do(ctx,
 		chromedp.Navigate(target),
-		chromedp.WaitReady("body", chromedp.ByQuery),
+		chromedp.WaitReady(chromedp.CSS("body")),
 	); err != nil {
 		t.Fatalf("navigate %s: %v", target, err)
 	}
@@ -667,22 +668,22 @@ func TestAttributionSurvivesSPAToPurchase(t *testing.T) {
 	waitFor(t, "initial $pageview", func() bool { return len(vendor.eventsNamed("$pageview")) > 0 })
 
 	// SPA navigation: click the link, wait for the pricing screen's DOM.
-	if err := chromedp.Run(ctx,
-		chromedp.Click("#nav-pricing", chromedp.ByQuery),
-		chromedp.WaitVisible("#buy-pro", chromedp.ByQuery),
+	if err := chromedp.Do(ctx,
+		chromedp.Click(chromedp.CSS("#nav-pricing")),
+		chromedp.WaitVisible(chromedp.CSS("#buy-pro")),
 	); err != nil {
 		t.Fatalf("SPA nav to /pricing: %v", err)
 	}
-	var pathname string
-	if err := chromedp.Run(ctx, chromedp.Evaluate(`location.pathname + location.search`, &pathname)); err != nil {
+	pathname, err := chromedp.Run(ctx, chromedp.Evaluate[string](`location.pathname + location.search`))
+	if err != nil {
 		t.Fatal(err)
 	}
 	if strings.Contains(pathname, "utm_source") || strings.Contains(pathname, "gclid") {
 		t.Fatalf("precondition: URL still carries campaign params: %q", pathname)
 	}
 
-	if err := chromedp.Run(ctx,
-		chromedp.Click("#buy-pro", chromedp.ByQuery),
+	if err := chromedp.Do(ctx,
+		chromedp.Click(chromedp.CSS("#buy-pro")),
 	); err != nil {
 		t.Fatalf("click buy: %v", err)
 	}
@@ -718,13 +719,13 @@ func TestRealAuthIdentifyMerge(t *testing.T) {
 	ctx := e2eBrowserCtx(t)
 
 	navigate(t, ctx, app.base+"/register")
-	if err := chromedp.Run(ctx,
-		chromedp.WaitVisible("#reg-email", chromedp.ByQuery),
-		chromedp.Click("#reg-email", chromedp.ByQuery),
-		chromedp.SendKeys("#reg-email", "buyer@example.com", chromedp.ByQuery),
-		chromedp.Click("#reg-password", chromedp.ByQuery),
-		chromedp.SendKeys("#reg-password", "correct-horse-battery", chromedp.ByQuery),
-		chromedp.Click("#register-submit", chromedp.ByQuery), // Click, never Submit
+	if err := chromedp.Do(ctx,
+		chromedp.WaitVisible(chromedp.CSS("#reg-email")),
+		chromedp.Click(chromedp.CSS("#reg-email")),
+		chromedp.SendKeys(chromedp.CSS("#reg-email"), "buyer@example.com"),
+		chromedp.Click(chromedp.CSS("#reg-password")),
+		chromedp.SendKeys(chromedp.CSS("#reg-password"), "correct-horse-battery"),
+		chromedp.Click(chromedp.CSS("#register-submit")), // Click, never Submit
 	); err != nil {
 		t.Fatalf("fill and submit register form: %v", err)
 	}
@@ -733,8 +734,8 @@ func TestRealAuthIdentifyMerge(t *testing.T) {
 	// session on register. Wait for the redirect first so the sqlite read
 	// below is not racing the insert.
 	atHome := func() bool {
-		var pathname string
-		if err := chromedp.Run(ctx, chromedp.Evaluate(`location.pathname`, &pathname)); err != nil {
+		pathname, err := chromedp.Run(ctx, chromedp.Evaluate[string](`location.pathname`))
+		if err != nil {
 			return false
 		}
 		return pathname == "/"
@@ -753,13 +754,13 @@ func TestRealAuthIdentifyMerge(t *testing.T) {
 	// Sign in with the new account. Login's 303 lands on "/" with a
 	// session, and the whoami refresh on that page identifies.
 	navigate(t, ctx, app.base+"/login")
-	if err := chromedp.Run(ctx,
-		chromedp.WaitVisible("#login-email", chromedp.ByQuery),
-		chromedp.Click("#login-email", chromedp.ByQuery),
-		chromedp.SendKeys("#login-email", "buyer@example.com", chromedp.ByQuery),
-		chromedp.Click("#login-password", chromedp.ByQuery),
-		chromedp.SendKeys("#login-password", "correct-horse-battery", chromedp.ByQuery),
-		chromedp.Click("#login-submit", chromedp.ByQuery),
+	if err := chromedp.Do(ctx,
+		chromedp.WaitVisible(chromedp.CSS("#login-email")),
+		chromedp.Click(chromedp.CSS("#login-email")),
+		chromedp.SendKeys(chromedp.CSS("#login-email"), "buyer@example.com"),
+		chromedp.Click(chromedp.CSS("#login-password")),
+		chromedp.SendKeys(chromedp.CSS("#login-password"), "correct-horse-battery"),
+		chromedp.Click(chromedp.CSS("#login-submit")),
 	); err != nil {
 		t.Fatalf("fill and submit login form: %v", err)
 	}
@@ -790,8 +791,8 @@ func TestBotAutomationCapturesDropped(t *testing.T) {
 	app := newE2EApp(t, vendor)
 	ctx := botBrowserCtx(t)
 
-	var webdriver bool
-	if err := chromedp.Run(ctx, chromedp.Evaluate(`navigator.webdriver`, &webdriver)); err != nil {
+	webdriver, err := chromedp.Run(ctx, chromedp.Evaluate[bool](`navigator.webdriver`))
+	if err != nil {
 		t.Fatal(err)
 	}
 	if !webdriver {
@@ -803,7 +804,7 @@ func TestBotAutomationCapturesDropped(t *testing.T) {
 
 	// 8s of slack: the SDK batches beacons; if bot detection were NOT
 	// dropping them, the pageview lands well inside it.
-	if err := chromedp.Run(ctx, chromedp.Sleep(8*time.Second)); err != nil {
+	if err := chromedp.Do(ctx, chromedp.Sleep(8*time.Second)); err != nil {
 		t.Fatal(err)
 	}
 
@@ -832,8 +833,8 @@ func TestFlagVariantExposureThroughRelay(t *testing.T) {
 
 	// The page script's onFeatureFlags callback paints the h1 once flags
 	// resolve through the relay.
-	if err := chromedp.Run(ctx,
-		chromedp.WaitVisible(`h1[data-ab-variant="punchy"]`, chromedp.ByQuery),
+	if err := chromedp.Do(ctx,
+		chromedp.WaitVisible(chromedp.CSS(`h1[data-ab-variant="punchy"]`)),
 	); err != nil {
 		t.Fatalf("h1 never got data-ab-variant=\"punchy\": %v", err)
 	}

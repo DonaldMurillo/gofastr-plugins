@@ -357,7 +357,7 @@
       "capabilities": [
         "speech:transcribe"
       ],
-      "frameworkCompat": ">=0.97.0",
+      "frameworkCompat": ">=0.101.1",
       "routePrefix": "/__gofastr/plugin/speech",
       "docs": "docs/speech.md"
     }

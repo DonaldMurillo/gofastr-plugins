@@ -23,7 +23,7 @@ func TestClickAnywhereToType(t *testing.T) {
 	ctx, cancel := newChrome(t)
 	defer cancel()
 
-	if err := chromedp.Run(ctx, chromedp.Navigate(srv.URL+"/richtext")); err != nil {
+	if err := chromedp.Do(ctx, chromedp.Navigate(srv.URL+"/richtext")); err != nil {
 		t.Fatalf("navigate: %v", err)
 	}
 	if !pollTrue(ctx, `!!(document.querySelector('iframe') && document.querySelector('iframe').__richtextReady === true)`, 10*time.Second) {
@@ -32,8 +32,8 @@ func TestClickAnywhereToType(t *testing.T) {
 	// Let the autosize settle so the iframe height matches the editable, and
 	// scroll the editor into view — the demo page has a hero above it, so the
 	// frame's bottom half can start below the viewport fold.
-	_ = chromedp.Run(ctx, chromedp.Sleep(500*time.Millisecond),
-		chromedp.Evaluate(`document.querySelector('iframe').scrollIntoView({block:'center'})`, nil),
+	_ = chromedp.Do(ctx, chromedp.Sleep(500*time.Millisecond),
+		chromedp.Evaluate[chromedp.Void](`document.querySelector('iframe').scrollIntoView({block:'center'})`),
 		chromedp.Sleep(200*time.Millisecond))
 
 	// Click near the BOTTOM of the editor iframe — where a user would click in
@@ -42,7 +42,7 @@ func TestClickAnywhereToType(t *testing.T) {
 	if err := evalJSON(ctx, `(()=>{const r=document.querySelector('iframe').getBoundingClientRect();return [r.x + r.width/2, r.y + r.height - 40];})()`, &xy); err != nil {
 		t.Fatalf("rect: %v", err)
 	}
-	if err := chromedp.Run(ctx,
+	if err := chromedp.Do(ctx,
 		chromedp.MouseClickXY(xy[0], xy[1]),
 		chromedp.Sleep(150*time.Millisecond),
 		chromedp.KeyEvent("typing works from a low click"),
@@ -54,8 +54,7 @@ func TestClickAnywhereToType(t *testing.T) {
 	if !pollTrue(ctx,
 		`(document.querySelector('input[name=body_json]')||{}).value && document.querySelector('input[name=body_json]').value.indexOf('typing works from a low click') !== -1`,
 		4*time.Second) {
-		var got string
-		_ = chromedp.Run(ctx, chromedp.Evaluate(`(document.querySelector('input[name=body_json]')||{}).value||''`, &got))
+		got, _ := chromedp.Run(ctx, chromedp.Evaluate[string](`(document.querySelector('input[name=body_json]')||{}).value||''`))
 		t.Errorf("clicking the empty editor area did not focus it — could not type. body_json=%q", truncate(got, 200))
 	}
 }

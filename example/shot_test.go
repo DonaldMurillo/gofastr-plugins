@@ -37,16 +37,19 @@ func TestDogfoodScreenshots(t *testing.T) {
 		{"mermaid-light.png", "/mermaid", ""},
 	}
 	for _, s := range shots {
-		var buf []byte
-		tasks := chromedp.Tasks{
+		steps := []chromedp.Action[chromedp.Void]{
 			chromedp.Navigate(srv.URL + s.url),
 			chromedp.Sleep(3500 * time.Millisecond),
 		}
 		if s.prep != "" {
-			tasks = append(tasks, chromedp.Evaluate(s.prep, nil), chromedp.Sleep(1200*time.Millisecond))
+			steps = append(steps, chromedp.Evaluate[chromedp.Void](s.prep), chromedp.Sleep(1200*time.Millisecond))
 		}
-		tasks = append(tasks, chromedp.FullScreenshot(&buf, 90))
-		if err := chromedp.Run(ctx, tasks); err != nil {
+		if err := chromedp.Do(ctx, steps...); err != nil {
+			t.Errorf("%s: %v", s.name, err)
+			continue
+		}
+		buf, err := chromedp.Run(ctx, chromedp.FullScreenshot(90))
+		if err != nil {
 			t.Errorf("%s: %v", s.name, err)
 			continue
 		}

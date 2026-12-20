@@ -108,22 +108,21 @@ func TestEveryElement(t *testing.T) {
 	defer cancel()
 
 	// --- Editor render ---
-	if err := chromedp.Run(ctx, chromedp.Navigate(srv.URL+"/richtext")); err != nil {
+	if err := chromedp.Do(ctx, chromedp.Navigate(srv.URL+"/richtext")); err != nil {
 		t.Fatal(err)
 	}
 	if !pollTrue(ctx, `!!(document.querySelector('iframe') && document.querySelector('iframe').__richtextReady === true)`, 10*time.Second) {
 		t.Fatal("editor never ready")
 	}
-	_ = chromedp.Run(ctx, chromedp.Sleep(1200*time.Millisecond))
+	_ = chromedp.Do(ctx, chromedp.Sleep(1200*time.Millisecond))
 
 	// body_json only populates on an edit (docChanged), so nudge the doc: click
 	// into it and type a space, then the editor re-serializes the WHOLE doc — if
 	// it had rejected any block, that block would be absent from the JSON.
 	xy := editorClickXY(ctx, t, 62)
-	_ = chromedp.Run(ctx, chromedp.MouseClickXY(xy[0], xy[1]), chromedp.Sleep(120*time.Millisecond),
+	_ = chromedp.Do(ctx, chromedp.MouseClickXY(xy[0], xy[1]), chromedp.Sleep(120*time.Millisecond),
 		chromedp.KeyEvent(" "), chromedp.Sleep(600*time.Millisecond))
-	var js string
-	_ = chromedp.Run(ctx, chromedp.Evaluate(`(document.querySelector('input[name=body_json]')||{}).value||''`, &js))
+	js, _ := chromedp.Run(ctx, chromedp.Evaluate[string](`(document.querySelector('input[name=body_json]')||{}).value||''`))
 	nodeTypes := []string{"heading", "blockquote", "code_block", "divider", "bullet_list", "ordered_list",
 		"task_list", "task_item", "callout", "toggle", "toggle_summary", "columns", "column",
 		"table", "table_header", "table_cell", "image"}
@@ -143,8 +142,7 @@ func TestEveryElement(t *testing.T) {
 	// Frame-grew guard: this doc is ~1500px tall; the iframe must auto-size past
 	// its 240px initial height (regression guard for the resize px-unit bug that
 	// pinned the frame at 240px and clipped long docs).
-	var frameH float64
-	_ = chromedp.Run(ctx, chromedp.Evaluate(`document.querySelector('iframe').getBoundingClientRect().height`, &frameH))
+	frameH, _ := chromedp.Run(ctx, chromedp.Evaluate[float64](`document.querySelector('iframe').getBoundingClientRect().height`))
 	if frameH < 600 {
 		t.Errorf("iframe did not auto-size to the tall doc: height=%.0fpx (want > 600) — resize/autosize is broken", frameH)
 	} else {
@@ -154,19 +152,21 @@ func TestEveryElement(t *testing.T) {
 	if dir == "" {
 		return // screenshots are opt-in via SHOTS_DIR
 	}
-	var buf []byte
-	if err := chromedp.Run(ctx, chromedp.FullScreenshot(&buf, 92)); err != nil {
+	buf, err := chromedp.Run(ctx, chromedp.FullScreenshot(92))
+	if err != nil {
 		t.Fatal(err)
 	}
 	_ = os.WriteFile(dir+"/every-editor.png", buf, 0o644)
 	t.Logf("wrote every-editor.png (%d bytes)", len(buf))
 
-	var buf2 []byte
-	if err := chromedp.Run(ctx,
+	if err := chromedp.Do(ctx,
 		chromedp.Navigate(srv.URL+"/__gofastr/plugin/richtext/read?doc=demo"),
 		chromedp.Sleep(800*time.Millisecond),
-		chromedp.FullScreenshot(&buf2, 92),
 	); err != nil {
+		t.Fatal(err)
+	}
+	buf2, err := chromedp.Run(ctx, chromedp.FullScreenshot(92))
+	if err != nil {
 		t.Fatal(err)
 	}
 	_ = os.WriteFile(dir+"/every-ssr.png", buf2, 0o644)

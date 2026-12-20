@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/chromedp/cdproto/cdp"
 	"github.com/chromedp/cdproto/log"
 	"github.com/chromedp/chromedp"
 )
@@ -387,11 +388,13 @@ func TestScannedDocumentRendering(t *testing.T) {
 			ctx, cancel := newChrome(t)
 			defer cancel()
 			cap := &consoleCapture{}
-			chromedp.ListenTarget(ctx, cap.handle)
-			if err := chromedp.Run(ctx, log.Enable()); err != nil {
+			if err := chromedp.Listen(ctx, cap.handle); err != nil {
+				t.Fatalf("listen: %v", err)
+			}
+			if _, err := chromedp.Call(ctx, log.Enable, cdp.Empty{}); err != nil {
 				t.Fatalf("log.Enable: %v", err)
 			}
-			if err := chromedp.Run(ctx, chromedp.Navigate(srv.URL+DemoURL+"?doc="+fx.id)); err != nil {
+			if err := chromedp.Do(ctx, chromedp.Navigate(srv.URL+DemoURL+"?doc="+fx.id)); err != nil {
 				t.Fatalf("navigate: %v", err)
 			}
 
@@ -409,13 +412,13 @@ func TestScannedDocumentRendering(t *testing.T) {
 				t.Fatalf("frame reported renderError for %s: %s\nconsole:\n%s",
 					fx.name, e, strings.Join(cap.snapshotMessages(), "\n"))
 			}
-			var stats struct {
+			type pdfStats struct {
 				NonBlank   bool    `json:"nonBlank"`
 				NonWhitePx float64 `json:"nonWhitePixels"`
 			}
-			if err := chromedp.Run(ctx, chromedp.Evaluate(
-				`(function(){var f=document.querySelector('iframe');return {nonBlank:f.__pdfNonBlank, nonWhitePixels:f.__pdfNonWhitePixels};})()`,
-				&stats)); err != nil {
+			stats, err := chromedp.Run(ctx, chromedp.Evaluate[pdfStats](
+				`(function(){var f=document.querySelector('iframe');return {nonBlank:f.__pdfNonBlank, nonWhitePixels:f.__pdfNonWhitePixels};})()`))
+			if err != nil {
 				t.Fatalf("read stats: %v", err)
 			}
 			// A scanned page decoded through the pure-JS fallback renders real

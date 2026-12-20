@@ -30,7 +30,9 @@
   }
 
   var s = document.createElement('script');
-  s.src = ASSETS + '/static/array.js'; // the real posthog-js loader
+  var src = ASSETS + '/static/array.js'; // the real posthog-js loader
+  var gf = window.__gofastr;
+  s.src = gf && gf._scriptURL ? gf._scriptURL(src) : src;
   s.async = true;
   s.onload = function () {
     var ph = window.posthog;
