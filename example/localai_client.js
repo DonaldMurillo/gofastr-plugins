@@ -149,11 +149,7 @@
       baseImageData = null;
     };
 
-    const cancelVision = () => {
-      if (visionAbort) {
-        visionAbort.abort();
-        visionAbort = null;
-      }
+    const releaseImageLoad = () => {
       if (releasePendingImage) {
         const fn = releasePendingImage;
         releasePendingImage = null;
@@ -161,8 +157,16 @@
       }
     };
 
+    const cancelVision = () => {
+      if (visionAbort) {
+        visionAbort.abort();
+        visionAbort = null;
+      }
+    };
+
     const cancelAll = () => {
       cancelVision();
+      releaseImageLoad();
       if (needleAbort) {
         needleAbort.abort();
         needleAbort = null;
@@ -192,6 +196,7 @@
     const loadImage = (src, sampleMeta, revokeAfter) => {
       const gen = ++imageGen;
       cancelVision();
+      releaseImageLoad();
       clearCanvas();
       resetVisionCards();
       renderAttribution(attrEl, sampleMeta);

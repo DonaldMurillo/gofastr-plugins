@@ -300,13 +300,23 @@ func (p *Plugin) assetsReady() bool {
 		if isNilFS(p.runtime) {
 			return false
 		}
-		for _, name := range []string{"transformers.web.min.js", "ort-wasm-simd-threaded.mjs", "ort-wasm-simd-threaded.wasm"} {
+		for _, name := range []string{
+			"transformers.web.min.js",
+			"ort.webgpu.bundle.min.mjs",
+			"ort-wasm-simd-threaded.mjs",
+			"ort-wasm-simd-threaded.wasm",
+		} {
 			if _, err := fs.Stat(p.runtime, name); err != nil {
 				return false
 			}
 		}
-		if _, err := fs.Stat(p.models, p.model+"/onnx/encoder_model_quantized.onnx"); err != nil {
-			return false
+		for _, name := range []string{
+			p.model + "/onnx/encoder_model_quantized.onnx",
+			p.model + "/onnx/decoder_model_merged_quantized.onnx",
+		} {
+			if _, err := fs.Stat(p.models, name); err != nil {
+				return false
+			}
 		}
 	}
 	return true
@@ -317,7 +327,11 @@ func expectedWorkerTimeout(d time.Duration) (ms int64, has bool) {
 		return 0, true
 	}
 	if d > 0 {
-		return d.Milliseconds(), true
+		ms = d.Milliseconds()
+		if ms == 0 {
+			ms = 1
+		}
+		return ms, true
 	}
 	return 0, false
 }
