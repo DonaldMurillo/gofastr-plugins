@@ -11,7 +11,17 @@
 // Runs strictly same-origin with single-threaded WASM (no COEP, no WebGPU
 // requirement, no blob-cached WASM factories under strict CSP).
 
-const COMPUTE_BASE_RE = /^\/__gofastr\/compute\/[a-z0-9_-]{1,64}\/?$/;
+const COMPUTE_PREFIX = '/__gofastr/compute/';
+const WORKER_COMPUTE_DIR = (() => {
+  try {
+    const p = new URL(self.location.href).pathname;
+    const idx = p.lastIndexOf('/');
+    const dir = idx >= 0 ? p.slice(0, idx + 1) : COMPUTE_PREFIX;
+    if (dir.endsWith(COMPUTE_PREFIX)) return dir;
+  } catch (_) {}
+  return COMPUTE_PREFIX;
+})();
+const ASSET_NAME_RE = /^[a-z0-9_-]{1,64}$/;
 const MODEL_NAME_RE = /^[A-Za-z0-9._-]+$/;
 
 const transformersLoads = new Map();
@@ -20,10 +30,15 @@ let pipelineInitChain = Promise.resolve();
 let transcribeChain = Promise.resolve();
 
 function normalizeComputeBase(raw, label) {
-  if (typeof raw !== 'string' || !COMPUTE_BASE_RE.test(raw)) {
+  if (typeof raw !== 'string' || !raw.startsWith(WORKER_COMPUTE_DIR)) {
     throw new Error('speech-whisper: invalid ' + label);
   }
-  return raw.endsWith('/') ? raw : raw + '/';
+  const rest = raw.slice(WORKER_COMPUTE_DIR.length);
+  const name = rest.endsWith('/') ? rest.slice(0, -1) : rest;
+  if (!ASSET_NAME_RE.test(name)) {
+    throw new Error('speech-whisper: invalid ' + label);
+  }
+  return WORKER_COMPUTE_DIR + name + '/';
 }
 
 function validateModel(raw) {

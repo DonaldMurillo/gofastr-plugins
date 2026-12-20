@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"testing/fstest"
 
@@ -135,24 +136,48 @@ func TestInitRegistersComputeWorkerFSAndDataBlock(t *testing.T) {
 	}
 }
 
+var (
+	confineOnce sync.Once
+	confineBase string
+	confineErr  error
+)
+
+func TestMain(m *testing.M) {
+	code := m.Run()
+	if confineBase != "" {
+		_ = os.RemoveAll(confineBase)
+	}
+	os.Exit(code)
+}
+
 func TestInitConfinesDirFSSymlinks(t *testing.T) {
-	outside := t.TempDir()
+	confineOnce.Do(func() {
+		confineBase, confineErr = os.MkdirTemp("", "speech-confine-*")
+	})
+	if confineErr != nil {
+		t.Fatalf("mkdirtemp: %v", confineErr)
+	}
+	outside := filepath.Join(confineBase, "outside")
+	runtimeDir := filepath.Join(confineBase, "runtime")
+	modelsDir := filepath.Join(confineBase, "models")
+	for _, d := range []string{outside, runtimeDir, filepath.Join(modelsDir, "whisper-tiny.en")} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatalf("mkdir %s: %v", d, err)
+		}
+	}
 	secretPath := filepath.Join(outside, "secret.txt")
 	if err := os.WriteFile(secretPath, []byte("top-secret"), 0o600); err != nil {
 		t.Fatalf("write secret: %v", err)
 	}
-	runtimeDir := t.TempDir()
-	modelsDir := t.TempDir()
 	if err := os.WriteFile(filepath.Join(runtimeDir, "transformers.web.min.js"), []byte("export const env = {};"), 0o644); err != nil {
 		t.Fatalf("write runtime: %v", err)
-	}
-	if err := os.MkdirAll(filepath.Join(modelsDir, "whisper-tiny.en"), 0o755); err != nil {
-		t.Fatalf("mkdir model: %v", err)
 	}
 	if err := os.WriteFile(filepath.Join(modelsDir, "whisper-tiny.en", "config.json"), []byte(`{}`), 0o644); err != nil {
 		t.Fatalf("write model: %v", err)
 	}
-	if err := os.Symlink(secretPath, filepath.Join(modelsDir, "escape.txt")); err != nil {
+	linkPath := filepath.Join(modelsDir, "escape.txt")
+	_ = os.Remove(linkPath)
+	if err := os.Symlink(secretPath, linkPath); err != nil {
 		t.Skipf("symlink creation unavailable: %v", err)
 	}
 

@@ -7,7 +7,9 @@
 #
 # Defaults to ./speech-models and whisper-tiny.en (Xenova/whisper-tiny.en pinned
 # to commit 79fb389fc764e7c395bd330e9531d9d32ada7049 with SHA-256 verification).
-# Set HF_REV to pin a specific commit when fetching another model.
+# Set HF_REV to pin a specific commit when fetching another model, and optionally
+# set SHA256_MANIFEST=/path/to/checksums.txt ("<sha256>  <relative-path>" lines)
+# to verify custom models or revisions.
 
 set -eu
 
@@ -75,10 +77,32 @@ expected_tiny_en_sha() {
   esac
 }
 
-TMP_DIR="$(mktemp -d)"
-trap 'rm -rf "$TMP_DIR"' EXIT INT TERM
-STAGE="${TMP_DIR}/${MODEL}"
+lookup_manifest_sha() {
+  manifest="$1"
+  rel="$2"
+  awk -v target="$rel" '$2 == target || $2 == ("*" target) { print $1; exit }' "$manifest"
+}
+
+mkdir -p "$MODELS_DIR"
+STAGE="$(mktemp -d "${MODELS_DIR}/.${MODEL}.stage.XXXXXX")"
+cleanup() {
+  if [ -n "${STAGE:-}" ] && [ -e "$STAGE" ]; then
+    rm -rf "$STAGE"
+  fi
+}
+trap cleanup EXIT INT TERM
 mkdir -p "${STAGE}/onnx"
+
+VERIFIED=0
+if [ -n "${SHA256_MANIFEST:-}" ]; then
+  if [ ! -f "$SHA256_MANIFEST" ]; then
+    echo "error: SHA256_MANIFEST not found: ${SHA256_MANIFEST}" >&2
+    exit 1
+  fi
+  VERIFIED=1
+elif [ "$MODEL" = "whisper-tiny.en" ] && [ "$REV" = "$PINNED_TINY_EN_REV" ]; then
+  VERIFIED=1
+fi
 
 FILES="
   added_tokens.json
@@ -98,15 +122,38 @@ FILES="
 for f in $FILES; do
   echo "Downloading ${HF_REPO}@${REV}/${f}..."
   curl -fsSL "${BASE_URL}/${f}" -o "${STAGE}/${f}"
-  if [ "$MODEL" = "whisper-tiny.en" ] && [ "$REV" = "$PINNED_TINY_EN_REV" ]; then
+  if [ -n "${SHA256_MANIFEST:-}" ]; then
+    want="$(lookup_manifest_sha "$SHA256_MANIFEST" "$f")"
+    if [ -z "$want" ]; then
+      echo "error: ${f} missing from SHA256_MANIFEST (${SHA256_MANIFEST})" >&2
+      exit 1
+    fi
+    verify_sha256 "${STAGE}/${f}" "$want"
+  elif [ "$MODEL" = "whisper-tiny.en" ] && [ "$REV" = "$PINNED_TINY_EN_REV" ]; then
     verify_sha256 "${STAGE}/${f}" "$(expected_tiny_en_sha "$f")"
   fi
 done
 
-mkdir -p "${DEST}/onnx"
-for f in $FILES; do
-  cp "${STAGE}/${f}" "${DEST}/${f}"
-done
+BACKUP_DIR=""
+if [ -e "$DEST" ]; then
+  BACKUP_DIR="${MODELS_DIR}/.${MODEL}.prev.$$"
+  rm -rf "$BACKUP_DIR"
+  mv "$DEST" "$BACKUP_DIR"
+fi
+if ! mv "$STAGE" "$DEST"; then
+  if [ -n "$BACKUP_DIR" ] && [ -e "$BACKUP_DIR" ]; then
+    mv "$BACKUP_DIR" "$DEST" || true
+  fi
+  exit 1
+fi
+STAGE=""
+if [ -n "$BACKUP_DIR" ] && [ -e "$BACKUP_DIR" ]; then
+  rm -rf "$BACKUP_DIR"
+fi
 
-echo "Model verified and written to ${DEST}:"
+if [ "$VERIFIED" -eq 1 ]; then
+  echo "Model verified (SHA-256) and installed to ${DEST}:"
+else
+  echo "WARNING: Model installed WITHOUT SHA-256 verification to ${DEST} (set SHA256_MANIFEST=<file> to verify custom models/revisions):"
+fi
 ls -lh "${DEST}" "${DEST}/onnx"
