@@ -124,6 +124,7 @@
     let baseImageData = null;
     let imageGen = 0;
     let imageReady = Promise.resolve();
+    let releasePendingImage = null;
     let visionAbort = null;
     let needleAbort = null;
     const active = () => root.isConnected;
@@ -152,6 +153,11 @@
       if (visionAbort) {
         visionAbort.abort();
         visionAbort = null;
+      }
+      if (releasePendingImage) {
+        const fn = releasePendingImage;
+        releasePendingImage = null;
+        fn();
       }
     };
 
@@ -190,20 +196,30 @@
       resetVisionCards();
       renderAttribution(attrEl, sampleMeta);
       const p = new Promise((resolve, reject) => {
+        let settled = false;
+        const finish = (ok, err) => {
+          if (settled) return;
+          settled = true;
+          if (releasePendingImage === release) releasePendingImage = null;
+          if (ok) resolve();
+          else reject(err);
+        };
+        const release = () => finish(true);
+        releasePendingImage = release;
         const img = new Image();
         img.onload = () => {
           if (revokeAfter) URL.revokeObjectURL(src);
-          if (gen !== imageGen || !active()) { resolve(); return; }
+          if (gen !== imageGen || !active()) { finish(true); return; }
           drawImgToCanvas(img);
-          resolve();
+          finish(true);
         };
         img.onerror = () => {
           if (revokeAfter) URL.revokeObjectURL(src);
-          if (gen !== imageGen || !active()) { resolve(); return; }
+          if (gen !== imageGen || !active()) { finish(true); return; }
           clearCanvas();
           const msg = 'Could not decode the selected image. Choose a PNG, JPEG, or WebP file.';
           renderAttribution(attrEl, null, msg);
-          reject(new Error(msg));
+          finish(false, new Error(msg));
         };
         img.src = src;
       });
@@ -368,12 +384,17 @@
       } catch (err) {
         if (runGen === imageGen && !ctrl.signal.aborted && active()) {
           const msg = String((err && err.message) || err);
-          setBadge(onnxBadge, 'error', 'danger');
-          setMeter(onnxMeter, 0, msg);
-          if (onnxOut) onnxOut.textContent = 'Error: ' + msg;
-          setBadge(cactusBadge, 'error', 'danger');
-          setMeter(cactusMeter, 0, msg);
-          if (cactusOut) cactusOut.textContent = 'Error: ' + msg;
+          const av = (readConfig().available) || {};
+          if (av.onnx !== false) {
+            setBadge(onnxBadge, 'error', 'danger');
+            setMeter(onnxMeter, 0, msg);
+            if (onnxOut) onnxOut.textContent = 'Error: ' + msg;
+          }
+          if (av.mirage !== false) {
+            setBadge(cactusBadge, 'error', 'danger');
+            setMeter(cactusMeter, 0, msg);
+            if (cactusOut) cactusOut.textContent = 'Error: ' + msg;
+          }
         }
       } finally {
         if (visionAbort === ctrl) visionAbort = null;

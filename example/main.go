@@ -367,11 +367,18 @@ func hostRequirementModules() []pluginhost.ClientModule {
 	}
 }
 
-func demoSpeechAssets() (fs.FS, fs.FS) {
-	if rt, md := os.Getenv("GOFASTR_SPEECH_RUNTIME_DIR"), os.Getenv("GOFASTR_SPEECH_MODEL_DIR"); rt != "" && md != "" {
-		return os.DirFS(rt), os.DirFS(md)
+func demoSpeechAssets() (rtFS, mdFS fs.FS) {
+	if rt := os.Getenv("GOFASTR_SPEECH_RUNTIME_DIR"); rt != "" {
+		rtFS = os.DirFS(rt)
+	} else {
+		rtFS = demoSpeechRuntimeFS
 	}
-	return demoSpeechRuntimeFS, demoSpeechModelsFS
+	if md := os.Getenv("GOFASTR_SPEECH_MODEL_DIR"); md != "" {
+		mdFS = os.DirFS(md)
+	} else {
+		mdFS = demoSpeechModelsFS
+	}
+	return rtFS, mdFS
 }
 
 var (
