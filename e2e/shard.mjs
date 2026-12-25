@@ -10,31 +10,31 @@ import { readdirSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
 
-const EXCLUDE = /(?:mobile|shots|loadprofile)\.spec\.ts$/;
+const EXCLUDE = /(?:mobile|shots|loadprofile)/;
 
 // Approximate WebKit seconds (workers=1). Newly added spec files default to 20s
 // and are automatically included without editing this file.
 const WEIGHTS = {
-  "editor-journeys.spec.ts": 112,
-  "geomap-journeys.spec.ts": 88,
-  "imageedit-journeys.spec.ts": 55,
-  "datagrid-journeys.spec.ts": 40,
-  "a11y.spec.ts": 30,
+  "editor-journeys.spec.ts": 150,
+  "geomap-journeys.spec.ts": 90,
+  "imageedit-journeys.spec.ts": 60,
+  "datagrid-journeys.spec.ts": 42,
+  "a11y.spec.ts": 32,
   "pdf-journeys.spec.ts": 28,
-  "formbuilder-journeys.spec.ts": 26,
+  "formbuilder-journeys.spec.ts": 28,
   "calendar-journeys.spec.ts": 22,
-  "whiteboard-journeys.spec.ts": 21,
-  "logstream-journeys.spec.ts": 21,
+  "whiteboard-journeys.spec.ts": 22,
+  "logstream-journeys.spec.ts": 22,
+  "monaco-journeys.spec.ts": 22,
   "blogapp-journeys.spec.ts": 20,
-  "monaco-journeys.spec.ts": 19,
-  "blogsite-journeys.spec.ts": 13,
-  "tour-journeys.spec.ts": 13,
-  "genui-journeys.spec.ts": 12,
-  "sqlnotebook-journeys.spec.ts": 11,
-  "gallery-journeys.spec.ts": 10,
-  "scanner-journeys.spec.ts": 9,
-  "mermaid-journeys.spec.ts": 8,
-  "chart-journeys.spec.ts": 8,
+  "blogsite-journeys.spec.ts": 14,
+  "tour-journeys.spec.ts": 14,
+  "genui-journeys.spec.ts": 14,
+  "sqlnotebook-journeys.spec.ts": 12,
+  "gallery-journeys.spec.ts": 11,
+  "scanner-journeys.spec.ts": 10,
+  "mermaid-journeys.spec.ts": 9,
+  "chart-journeys.spec.ts": 9,
 };
 
 const arg = process.argv[2] ?? "";

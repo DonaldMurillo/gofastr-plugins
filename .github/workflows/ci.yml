@@ -425,9 +425,8 @@ jobs:
         working-directory: e2e
         run: |
           npm ci --prefer-offline --no-audit --no-fund
-          if [ "${{ steps.pw-cache.outputs.cache-hit }}" = "true" ]; then
-            npx playwright install-deps chromium
-          else
+          # ubuntu-latest already ships Chromium's OS dependencies; skip apt-get on cache hit.
+          if [ "${{ steps.pw-cache.outputs.cache-hit }}" != "true" ]; then
             npx playwright install --with-deps chromium
           fi
       - name: capture
@@ -502,13 +501,15 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # Sharded across runners with duration-balanced LPT packing (e2e/shard.mjs)
-        # and workers=1 per runner so WebKit never thrashes CPU or contends on
-        # shared demo state.
+        # Sharded across runners with duration-balanced LPT packing (e2e/shard.mjs).
+        # Within each file fullyParallel stays off so journeys sharing a demo doc
+        # remain serial, while 2 workers execute disjoint spec files concurrently
+        # on 4-core runners (a11y.spec.ts and editor-journeys.spec.ts are placed
+        # in separate shards so they never contend on richtext's "demo" doc).
         #
-        # WebKit uses 4 balanced shards (~130-145s each, bounded by editor-journeys);
-        # Chromium is ~2-3x faster so 2 balanced shards finish well ahead of WebKit
-        # while halving Chromium runner-minutes.
+        # WebKit uses 4 balanced shards (bounded by editor-journeys); Chromium is
+        # ~2-3x faster so 2 balanced shards finish well ahead of WebKit while
+        # halving Chromium runner-minutes.
         include:
           - { browser: webkit, shard: 1, total: 4 }
           - { browser: webkit, shard: 2, total: 4 }
@@ -540,7 +541,9 @@ jobs:
         run: |
           npm ci --prefer-offline --no-audit --no-fund
           if [ "${{ steps.pw-cache.outputs.cache-hit }}" = "true" ]; then
-            npx playwright install-deps ${{ matrix.browser }}
+            if [ "${{ matrix.browser }}" != "chromium" ]; then
+              npx playwright install-deps ${{ matrix.browser }}
+            fi
           else
             npx playwright install --with-deps ${{ matrix.browser }}
           fi
@@ -549,7 +552,7 @@ jobs:
         working-directory: e2e
         env:
           E2E_BIN_DIR: ${{ github.workspace }}/e2e-bin
-          E2E_WORKERS: "1"
+          E2E_WORKERS: "2"
         run: |
           set -euo pipefail
           mapfile -t specs < <(node shard.mjs "${{ matrix.shard }}/${{ matrix.total }}")
