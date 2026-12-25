@@ -119,6 +119,7 @@ jobs:
           go-version-file: go.mod
           cache: true
       - name: Upgrade to the latest gofastr release
+        id: resolve
         run: |
           set -euo pipefail
           # Capture the whole listing, THEN take the first line. Piping
@@ -135,8 +136,10 @@ jobs:
           echo "latest gofastr release: $latest"
           pinned=$(go list -m -f '{{.Version}}' github.com/DonaldMurillo/gofastr)
           echo "pinned in go.mod:       $pinned"
+          unchanged=false
           if [ "$latest" = "$pinned" ]; then
             echo "already on the latest release"
+            unchanged=true
           elif python3 -c '
           import re, sys
           def key(v):
@@ -146,16 +149,27 @@ jobs:
           sys.exit(0 if key(sys.argv[1]) > key(sys.argv[2]) else 1)
           ' "$pinned" "$latest"; then
             echo "::notice::go.mod pins $pinned which is ahead of latest release $latest; skipping downgrade"
+            unchanged=true
           else
             echo "::notice::gofastr $latest is available; go.mod pins $pinned"
             go get "github.com/DonaldMurillo/gofastr@$latest"
           fi
+          # On push to main, `go (root module)` already builds and tests the
+          # pinned go.mod commit with Chrome installed, so re-running the exact
+          # same version here is redundant. Scheduled and manual runs still run.
+          if [ "$unchanged" = "true" ] && [ "${{ github.event_name }}" = "push" ]; then
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "skip=false" >> "$GITHUB_OUTPUT"
+          fi
       - name: Build and test against it
+        if: steps.resolve.outputs.skip != 'true'
         run: go build ./... && go test ./... -count=1
 
   go:
     name: go (root module)
     runs-on: ubuntu-latest
+    if: github.event_name != 'schedule'
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-go@v6
@@ -215,9 +229,14 @@ jobs:
           google-chrome --version
 
       # Also covers internal/registry, which validates plugins.json against the
-      # plugin packages it claims to describe.
+      # plugin packages it claims to describe. Run ./example after the other
+      # packages so parallel test binaries (pdf, posthog, speech) do not contend
+      # for CPU during TestPhase0SmokeGate's 50ms keystroke p99 measurement.
       - name: go test
-        run: go test ./... -count=1
+        run: |
+          set -euo pipefail
+          go test -count=1 $(go list ./... | grep -v '/example$')
+          go test -count=1 ./example
 
       # The keystroke gate's numbers, per run, machine-readable. #71 asks
       # whether p99 clusters near the ceiling, and that needs a distribution
@@ -242,6 +261,7 @@ jobs:
   eject:
     name: eject canary
     runs-on: ubuntu-latest
+    if: github.event_name != 'schedule'
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-go@v6
@@ -258,42 +278,115 @@ jobs:
         env:
           GOFASTR_EJECT_BUILD: "1"
 
+  # Every plugin with a js/ directory commits a prebuilt bundle under
+  # <plugin>/assets/ that go:embed serves, so a source edit without a rebuild
+  # ships stale JS/CSS that no Go test would notice. All plugins run on one
+  # 4-core runner (sharing a single npm cache, 4 concurrent builds) instead of
+  # spawning 16 separate VMs. On PRs, only plugins whose js/ or assets/ changed
+  # are rebuilt (unless ci.yml itself changed); push and manual runs check all.
   js:
-    name: ${{ matrix.plugin }} bundle
+    name: plugin JS bundles
     runs-on: ubuntu-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        # Every plugin with a js/ directory belongs here: each commits a prebuilt
-        # bundle that go:embed serves, so one left out ships stale JS silently.
-        plugin: [richtext, mermaid, monaco, tour, geomap, pdf, datagrid, chart, logstream, imageedit, formbuilder, calendar, whiteboard, scanner, genui, sqlnotebook]
-    defaults:
-      run:
-        working-directory: ${{ matrix.plugin }}/js
+    if: github.event_name != 'schedule'
+    env:
+      # Every plugin with a js/ directory belongs here; TestCIBundleMatrixCoversEveryPlugin
+      # fails if a new <plugin>/js/package.json is added without being listed here.
+      PLUGINS: "richtext, mermaid, monaco, tour, geomap, pdf, datagrid, chart, logstream, imageedit, formbuilder, calendar, whiteboard, scanner, genui, sqlnotebook"
     steps:
       - uses: actions/checkout@v5
+      - name: Fetch pull request base
+        if: github.event_name == 'pull_request'
+        run: git fetch --no-tags --depth=1 origin "${{ github.event.pull_request.base.sha }}"
       - uses: actions/setup-node@v5
         with:
           node-version: 22
           cache: npm
-          cache-dependency-path: ${{ matrix.plugin }}/js/package-lock.json
+          cache-dependency-path: "*/js/package-lock.json"
 
-      - run: npm ci
-      - run: npm run typecheck
-      - run: npm test --if-present # richtext ships a test suite; monaco/tour don't (no-op)
-
-      # Each plugin's bundle in <plugin>/assets/ is committed prebuilt and served
-      # by go:embed, so a source edit without a rebuild ships stale JS/CSS that no
-      # Go test would notice. Rebuilding must be a no-op on a clean tree.
-      - name: bundle is up to date with its sources
+      - name: build, test, and verify bundles are up to date
         run: |
-          npm run build
-          cd "$GITHUB_WORKSPACE"
-          if ! git diff --quiet -- ${{ matrix.plugin }}/assets; then
-            echo "::error::${{ matrix.plugin }}/assets is stale — run 'npm run build' in ${{ matrix.plugin }}/js and commit the result"
-            git diff --stat -- ${{ matrix.plugin }}/assets
-            exit 1
+          set -euo pipefail
+          all_plugins=$(printf '%s' "$PLUGINS" | tr ',' '\n' | awk '{$1=$1; if ($0 != "") print}')
+          target_plugins="$all_plugins"
+          if [ "${{ github.event_name }}" = "pull_request" ]; then
+            changed=$(git diff --name-only "${{ github.event.pull_request.base.sha }}" HEAD)
+            if printf '%s\n' "$changed" | grep -qx '.github/workflows/ci.yml'; then
+              echo "ci.yml changed; checking all plugins"
+            else
+              target_plugins=""
+              for p in $all_plugins; do
+                if printf '%s\n' "$changed" | grep -qE "^${p}/(js|assets)/"; then
+                  target_plugins="${target_plugins}${p}"$'\n'
+                fi
+              done
+            fi
           fi
+          target_plugins=$(printf '%s' "$target_plugins" | sed '/^$/d')
+          if [ -z "$target_plugins" ]; then
+            echo "No plugin js/ or assets/ files changed in this PR."
+            exit 0
+          fi
+          echo "Checking plugin bundles:"
+          printf '  - %s\n' $target_plugins
+
+          run_one() {
+            local p="$1"
+            local log="/tmp/js-bundle-${p}.log"
+            local ok=0
+            {
+              echo "=== $p ===" &&
+              npm --prefix "$p/js" ci --prefer-offline --no-audit --no-fund &&
+              npm --prefix "$p/js" test --if-present &&
+              # Every plugin's `build` script runs `typecheck` (tsc --noEmit) + `node build.mjs`.
+              npm --prefix "$p/js" run build &&
+              if ! git diff --quiet -- "$p/assets"; then
+                echo "::error::${p}/assets is stale — run 'npm run build' in ${p}/js and commit the result"
+                git diff --stat -- "$p/assets"
+                false
+              fi
+            } >"$log" 2>&1 && ok=1
+            if [ "$ok" -ne 1 ]; then
+              cat "$log"
+              return 1
+            fi
+            echo "PASS $p"
+          }
+          export -f run_one
+
+          printf '%s\n' $target_plugins | xargs -P 4 -I {} bash -c 'set -euo pipefail; run_one "$1"' _ {}
+
+      - name: typecheck e2e suite
+        run: npm --prefix e2e ci --prefer-offline --no-audit --no-fund && npm --prefix e2e run typecheck
+
+  # Prebuild the three Go demo/recipe binaries once so shots and every e2e shard
+  # start in <1s without installing Go or compiling the same binaries nine times.
+  e2e-build:
+    name: build e2e servers
+    runs-on: ubuntu-latest
+    if: github.event_name != 'schedule'
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: build Go binaries
+        run: |
+          set -euo pipefail
+          mkdir -p e2e-bin
+          go build -ldflags="-s -w" -o e2e-bin/example ./example &
+          p1=$!
+          go build -ldflags="-s -w" -o e2e-bin/blogsite ./recipes/blogsite &
+          p2=$!
+          go build -ldflags="-s -w" -o e2e-bin/blogapp ./recipes/blogapp &
+          p3=$!
+          wait "$p1" "$p2" "$p3"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: e2e-bins
+          path: e2e-bin/
+          retention-days: 1
+          compression-level: 1
 
   # Journeys run in WebKit as well as Chromium on purpose: several shipped bugs
   # were Safari-only and invisible to Chrome-based tests.
@@ -313,26 +406,40 @@ jobs:
   shots:
     name: demo screenshots
     runs-on: ubuntu-latest
+    needs: e2e-build
+    if: github.event_name != 'schedule'
     steps:
       - uses: actions/checkout@v5
-      - uses: actions/setup-go@v6
+      - uses: actions/download-artifact@v4
         with:
-          go-version-file: go.mod
-          cache: true
+          name: e2e-bins
+          path: e2e-bin
+      - run: chmod +x e2e-bin/*
       - uses: actions/setup-node@v5
         with:
           node-version: 22
           cache: npm
           cache-dependency-path: e2e/package-lock.json
+      - name: cache playwright chromium
+        id: pw-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-chromium-${{ hashFiles('e2e/package-lock.json') }}
       - name: install
         working-directory: e2e
         run: |
-          npm ci
-          npx playwright install --with-deps chromium
+          npm ci --prefer-offline --no-audit --no-fund
+          # ubuntu-latest already ships Chromium's OS dependencies; skip apt-get on cache hit.
+          if [ "${{ steps.pw-cache.outputs.cache-hit }}" != "true" ]; then
+            npx playwright install --with-deps chromium
+          fi
       - name: capture
         working-directory: e2e
         env:
           SHOTS: "1"
+          E2E_BIN_DIR: ${{ github.workspace }}/e2e-bin
+          E2E_WORKERS: "4"
         run: npx playwright test demo-shots --project=shots
       - uses: actions/upload-artifact@v4
         # Uploaded even when the capture fails: a run that died halfway still
@@ -372,7 +479,7 @@ jobs:
       - name: install
         working-directory: e2e
         run: |
-          npm ci
+          npm ci --prefer-offline --no-audit --no-fund
           npx playwright install --with-deps chromium webkit
       - name: profile
         working-directory: e2e
@@ -392,57 +499,71 @@ jobs:
           retention-days: 14
 
   e2e:
-    name: e2e (${{ matrix.browser }} ${{ matrix.shard }}/4)
+    name: e2e (${{ matrix.browser }} ${{ matrix.shard }}/${{ matrix.total }})
     runs-on: ubuntu-latest
+    needs: e2e-build
+    if: github.event_name != 'schedule'
     strategy:
       fail-fast: false
       matrix:
-        # Sharded because one serial job stopped being able to hold the suite.
-        #
-        # workers is 1 and fullyParallel is off (journeys share persisted demo
-        # state), so a single job runs every test end to end. As plugins landed,
-        # webkit — much the slower engine — passed the point where adding one
-        # plugin pushed an UNRELATED journey over its timeout: imageedit and
-        # whiteboard each broke logstream's flood test, and a logstream-only
-        # change broke datagrid's sort test. Failures landed on whoever was
-        # unlucky rather than whoever caused them, which cost several rounds of
-        # looking in the wrong plugin.
-        #
-        # Playwright shards by file, so each shard still runs its files serially
-        # and the shared-state assumption holds within a shard.
-        #
-        # Four rather than three: file sizes are lopsided (the editor journeys
-        # dwarf everything else), and three gave 124/5/62 while four gives
-        # 48/76/30/37 — the long pole drops from 190 tests to 76. Balance is
-        # bounded by the largest single file, which sharding cannot split.
-        # See #34.
-        browser: [webkit, chromium]
-        shard: [1, 2, 3, 4]
+        # Sharded across runners with duration-balanced LPT packing (e2e/shard.mjs).
+        # WebKit uses 6 evenly packed shards (~102s of tests each) with workers=1
+        # so its multi-process engine never starves on 2-core runners. Chromium is
+        # ~3x faster and runs 3 balanced shards with workers=2 (geomap,
+        # editor-trusted, and editor-sandboxed land in separate shards with zero
+        # shared-doc contention), cutting Chromium runner-minutes while finishing
+        # well ahead of WebKit.
+        include:
+          - { browser: webkit, shard: 1, total: 6, workers: "1" }
+          - { browser: webkit, shard: 2, total: 6, workers: "1" }
+          - { browser: webkit, shard: 3, total: 6, workers: "1" }
+          - { browser: webkit, shard: 4, total: 6, workers: "1" }
+          - { browser: webkit, shard: 5, total: 6, workers: "1" }
+          - { browser: webkit, shard: 6, total: 6, workers: "1" }
+          - { browser: chromium, shard: 1, total: 3, workers: "2" }
+          - { browser: chromium, shard: 2, total: 3, workers: "2" }
+          - { browser: chromium, shard: 3, total: 3, workers: "2" }
     steps:
       - uses: actions/checkout@v5
-      - uses: actions/setup-go@v6
+      - uses: actions/download-artifact@v4
         with:
-          go-version-file: go.mod
-          cache: true
+          name: e2e-bins
+          path: e2e-bin
+      - run: chmod +x e2e-bin/*
       - uses: actions/setup-node@v5
         with:
           node-version: 22
           cache: npm
           cache-dependency-path: e2e/package-lock.json
+      - name: cache playwright ${{ matrix.browser }}
+        id: pw-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ matrix.browser }}-${{ hashFiles('e2e/package-lock.json') }}
 
       - name: install
         working-directory: e2e
         run: |
-          npm ci
-          npx playwright install --with-deps ${{ matrix.browser }}
-
-      - name: typecheck
-        working-directory: e2e
-        run: npm run typecheck
+          npm ci --prefer-offline --no-audit --no-fund
+          if [ "${{ steps.pw-cache.outputs.cache-hit }}" = "true" ]; then
+            if [ "${{ matrix.browser }}" != "chromium" ]; then
+              npx playwright install-deps ${{ matrix.browser }}
+            fi
+          else
+            npx playwright install --with-deps ${{ matrix.browser }}
+          fi
 
       - name: test
         working-directory: e2e
-        run: npx playwright test --project=${{ matrix.browser }} --shard=${{ matrix.shard }}/4
+        env:
+          E2E_BIN_DIR: ${{ github.workspace }}/e2e-bin
+          E2E_WORKERS: ${{ matrix.workers }}
+        run: |
+          set -euo pipefail
+          mapfile -t specs < <(node shard.mjs "${{ matrix.shard }}/${{ matrix.total }}")
+          echo "Running ${#specs[@]} spec files: ${specs[*]}"
+          npx playwright test --project=${{ matrix.browser }} "${specs[@]}"
 
       - uses: actions/upload-artifact@v4
         if: failure()

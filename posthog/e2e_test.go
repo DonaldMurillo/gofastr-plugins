@@ -530,6 +530,9 @@ func e2eBrowserCtx(t *testing.T) context.Context {
 			chromedp.Flag("headless", true),
 			chromedp.Flag("disable-gpu", true),
 			chromedp.Flag("no-sandbox", true),
+			chromedp.Flag("disable-background-timer-throttling", true),
+			chromedp.Flag("disable-renderer-backgrounding", true),
+			chromedp.Flag("disable-backgrounding-occluded-windows", true),
 			chromedp.Flag("disable-blink-features", "AutomationControlled"),
 			chromedp.UserAgent("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"),
 			chromedp.WSURLReadTimeout(90*time.Second),
@@ -625,6 +628,7 @@ func TestDeepURLPageviewCarriesUTM(t *testing.T) {
 	if testing.Short() {
 		t.Skip("e2e: -short")
 	}
+	t.Parallel()
 	vendor := newFakeVendor(t)
 	app := newE2EApp(t, vendor)
 	ctx := e2eBrowserCtx(t)
@@ -660,6 +664,7 @@ func TestAttributionSurvivesSPAToPurchase(t *testing.T) {
 	if testing.Short() {
 		t.Skip("e2e: -short")
 	}
+	t.Parallel()
 	vendor := newFakeVendor(t)
 	app := newE2EApp(t, vendor)
 	ctx := e2eBrowserCtx(t)
@@ -714,6 +719,7 @@ func TestRealAuthIdentifyMerge(t *testing.T) {
 	if testing.Short() {
 		t.Skip("e2e: -short")
 	}
+	t.Parallel()
 	vendor := newFakeVendor(t)
 	app := newE2EApp(t, vendor)
 	ctx := e2eBrowserCtx(t)
@@ -787,6 +793,7 @@ func TestBotAutomationCapturesDropped(t *testing.T) {
 	if testing.Short() {
 		t.Skip("e2e: -short")
 	}
+	t.Parallel()
 	vendor := newFakeVendor(t)
 	app := newE2EApp(t, vendor)
 	ctx := botBrowserCtx(t)
@@ -825,6 +832,7 @@ func TestFlagVariantExposureThroughRelay(t *testing.T) {
 	if testing.Short() {
 		t.Skip("e2e: -short")
 	}
+	t.Parallel()
 	vendor := newFakeVendor(t)
 	app := newE2EApp(t, vendor)
 	ctx := e2eBrowserCtx(t)
@@ -858,6 +866,7 @@ func TestIngestPathsArriveVerbatim(t *testing.T) {
 	if testing.Short() {
 		t.Skip("e2e: -short")
 	}
+	t.Parallel()
 	vendor := newFakeVendor(t)
 	app := newE2EApp(t, vendor)
 	ctx := e2eBrowserCtx(t)

@@ -111,7 +111,7 @@ test.beforeEach(async ({ page, request, baseURL }) => {
       schemaVersion: "map-v1",
     },
   });
-  await page.goto(MAP);
+  await page.goto(MAP, { waitUntil: "domcontentloaded" });
   await ready(page);
 });
 
@@ -151,7 +151,7 @@ test("a dropped marker persists across reload", async ({ page }) => {
   await page.locator("#save").click();
   await expect(page.locator("#save-status")).toContainText(/saved/i, { timeout: 5_000 });
 
-  await page.reload();
+  await page.reload({ waitUntil: "domcontentloaded" });
   await ready(page);
   // After reload the saved doc is re-hydrated into the mount element's data-doc;
   // the controller re-seeds it. Pin count and marker element should both reflect it.
