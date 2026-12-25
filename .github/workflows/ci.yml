@@ -332,18 +332,23 @@ jobs:
           run_one() {
             local p="$1"
             local log="/tmp/js-bundle-${p}.log"
+            local ok=0
             {
-              echo "=== $p ==="
-              npm --prefix "$p/js" ci --prefer-offline --no-audit --no-fund
-              npm --prefix "$p/js" test --if-present
+              echo "=== $p ===" &&
+              npm --prefix "$p/js" ci --prefer-offline --no-audit --no-fund &&
+              npm --prefix "$p/js" test --if-present &&
               # Every plugin's `build` script runs `typecheck` (tsc --noEmit) + `node build.mjs`.
-              npm --prefix "$p/js" run build
+              npm --prefix "$p/js" run build &&
               if ! git diff --quiet -- "$p/assets"; then
                 echo "::error::${p}/assets is stale — run 'npm run build' in ${p}/js and commit the result"
                 git diff --stat -- "$p/assets"
-                return 1
+                false
               fi
-            } >"$log" 2>&1 || { cat "$log"; return 1; }
+            } >"$log" 2>&1 && ok=1
+            if [ "$ok" -ne 1 ]; then
+              cat "$log"
+              return 1
+            fi
             echo "PASS $p"
           }
           export -f run_one
