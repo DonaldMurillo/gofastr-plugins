@@ -497,18 +497,19 @@ jobs:
       fail-fast: false
       matrix:
         # Sharded across runners with duration-balanced LPT packing (e2e/shard.mjs).
-        # WebKit uses 5 evenly packed shards (~118s of tests each) with workers=1
+        # WebKit uses 6 evenly packed shards (~102s of tests each) with workers=1
         # so its multi-process engine never starves on 2-core runners. Chromium is
-        # ~3x faster and runs 3 balanced shards with workers=2 (editor-trusted,
-        # editor-sandboxed, and a11y land in separate shards with zero shared-doc
-        # contention), cutting Chromium runner-minutes while finishing well ahead
-        # of WebKit.
+        # ~3x faster and runs 3 balanced shards with workers=2 (geomap,
+        # editor-trusted, and editor-sandboxed land in separate shards with zero
+        # shared-doc contention), cutting Chromium runner-minutes while finishing
+        # well ahead of WebKit.
         include:
-          - { browser: webkit, shard: 1, total: 5, workers: "1" }
-          - { browser: webkit, shard: 2, total: 5, workers: "1" }
-          - { browser: webkit, shard: 3, total: 5, workers: "1" }
-          - { browser: webkit, shard: 4, total: 5, workers: "1" }
-          - { browser: webkit, shard: 5, total: 5, workers: "1" }
+          - { browser: webkit, shard: 1, total: 6, workers: "1" }
+          - { browser: webkit, shard: 2, total: 6, workers: "1" }
+          - { browser: webkit, shard: 3, total: 6, workers: "1" }
+          - { browser: webkit, shard: 4, total: 6, workers: "1" }
+          - { browser: webkit, shard: 5, total: 6, workers: "1" }
+          - { browser: webkit, shard: 6, total: 6, workers: "1" }
           - { browser: chromium, shard: 1, total: 3, workers: "2" }
           - { browser: chromium, shard: 2, total: 3, workers: "2" }
           - { browser: chromium, shard: 3, total: 3, workers: "2" }
