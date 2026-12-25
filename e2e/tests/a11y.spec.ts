@@ -90,10 +90,6 @@ async function audit(page: Page, label: string) {
   ).toEqual([]);
 }
 
-test.beforeEach(async ({ request, baseURL }) => {
-  await request.post(`${baseURL}/__gofastr/plugin/richtext/save`, { data: EMPTY_DOC });
-});
-
 test("a11y: pdf demo page (host chrome + mount)", async ({ page }) => {
   await page.goto("/pdf");
   await page.waitForFunction(
@@ -150,59 +146,65 @@ test("a11y: calendar demo page (host chrome + mount)", async ({ page }) => {
   await audit(page, "calendar demo");
 });
 
-test("a11y: framed demo page (host chrome)", async ({ page }) => {
-  await page.goto("/richtext");
-  await page.waitForFunction(() => {
-    const f = document.querySelector("iframe") as (HTMLIFrameElement & { __richtextReady?: boolean }) | null;
-    return !!f && f.__richtextReady === true;
+test.describe("richtext a11y", () => {
+  test.beforeEach(async ({ request, baseURL }) => {
+    await request.post(`${baseURL}/__gofastr/plugin/richtext/save`, { data: EMPTY_DOC });
   });
-  await audit(page, "framed demo");
-});
 
-test("a11y: trusted page with the full editor DOM, slash menu open", async ({ page }) => {
-  await page.goto("/__gofastr/plugin/richtext/trusted");
-  await page.waitForFunction(
-    () => (window as unknown as { __richtextTrustedReady?: boolean }).__richtextTrustedReady === true
-  );
-  await audit(page, "trusted editor (idle)");
+  test("a11y: framed demo page (host chrome)", async ({ page }) => {
+    await page.goto("/richtext");
+    await page.waitForFunction(() => {
+      const f = document.querySelector("iframe") as (HTMLIFrameElement & { __richtextReady?: boolean }) | null;
+      return !!f && f.__richtextReady === true;
+    });
+    await audit(page, "framed demo");
+  });
 
-  // Open the slash menu and audit the open-menu state (listbox/option roles).
-  await page.locator(".ProseMirror").click();
-  await page.keyboard.type("/");
-  await expect(page.locator(".richtext-slash-menu")).toBeVisible();
-  await audit(page, "trusted editor (slash menu open)");
-});
+  test("a11y: trusted page with the full editor DOM, slash menu open", async ({ page }) => {
+    await page.goto("/__gofastr/plugin/richtext/trusted");
+    await page.waitForFunction(
+      () => (window as unknown as { __richtextTrustedReady?: boolean }).__richtextTrustedReady === true
+    );
+    await audit(page, "trusted editor (idle)");
 
-test("a11y: trusted page with a selection + bubble toolbar open", async ({ page }) => {
-  await page.goto("/__gofastr/plugin/richtext/trusted");
-  await page.waitForFunction(
-    () => (window as unknown as { __richtextTrustedReady?: boolean }).__richtextTrustedReady === true
-  );
-  await page.locator(".ProseMirror").click();
-  await page.keyboard.type("select this text");
-  for (let i = 0; i < 4; i++) await page.keyboard.press("Shift+ArrowLeft");
-  await expect(page.locator(".richtext-bubble")).toBeVisible();
-  await audit(page, "trusted editor (bubble toolbar open)");
-});
+    // Open the slash menu and audit the open-menu state (listbox/option roles).
+    await page.locator(".ProseMirror").click();
+    await page.keyboard.type("/");
+    await expect(page.locator(".richtext-slash-menu")).toBeVisible();
+    await audit(page, "trusted editor (slash menu open)");
+  });
 
-test("a11y: SSR read view", async ({ page, request, baseURL }) => {
-  // Give the read view real content first.
-  await request.post(`${baseURL}/__gofastr/plugin/richtext/save`, {
-    data: {
-      docId: "demo",
-      doc: {
-        type: "doc",
-        content: [
-          { type: "heading", attrs: { level: 1 }, content: [{ type: "text", text: "Read view" }] },
-          { type: "paragraph", content: [{ type: "text", text: "Rendered without JS." }] },
-        ],
+  test("a11y: trusted page with a selection + bubble toolbar open", async ({ page }) => {
+    await page.goto("/__gofastr/plugin/richtext/trusted");
+    await page.waitForFunction(
+      () => (window as unknown as { __richtextTrustedReady?: boolean }).__richtextTrustedReady === true
+    );
+    await page.locator(".ProseMirror").click();
+    await page.keyboard.type("select this text");
+    for (let i = 0; i < 4; i++) await page.keyboard.press("Shift+ArrowLeft");
+    await expect(page.locator(".richtext-bubble")).toBeVisible();
+    await audit(page, "trusted editor (bubble toolbar open)");
+  });
+
+  test("a11y: SSR read view", async ({ page, request, baseURL }) => {
+    // Give the read view real content first.
+    await request.post(`${baseURL}/__gofastr/plugin/richtext/save`, {
+      data: {
+        docId: "demo",
+        doc: {
+          type: "doc",
+          content: [
+            { type: "heading", attrs: { level: 1 }, content: [{ type: "text", text: "Read view" }] },
+            { type: "paragraph", content: [{ type: "text", text: "Rendered without JS." }] },
+          ],
+        },
+        markdown: "",
+        schemaVersion: "richtext-v1",
       },
-      markdown: "",
-      schemaVersion: "richtext-v1",
-    },
+    });
+    await page.goto("/__gofastr/plugin/richtext/read?doc=demo");
+    await audit(page, "SSR read view");
   });
-  await page.goto("/__gofastr/plugin/richtext/read?doc=demo");
-  await audit(page, "SSR read view");
 });
 
 // ─── in-frame contrast, computed from the bridged tokens ───────────────────
@@ -314,16 +316,16 @@ for (const plugin of ["datagrid", "chart", "logstream", "imageedit", "formbuilde
   // near-white text on white at 1.12:1, and a light-only check cannot see it
   // (gofastr#271). calendar carried a hand-declared token block as the
   // workaround; deleting that block is only safe because this runs dark.
-  for (const scheme of ["light", "dark"] as const) {
-    test(`contrast: ${plugin} frame tokens meet WCAG AA (${scheme})`, async ({ page }) => {
-      await page.goto(`/${plugin}`);
-      await waitForBridgedTheme(page);
+  test(`contrast: ${plugin} frame tokens meet WCAG AA (light + dark)`, async ({ page }) => {
+    await page.goto(`/${plugin}`);
+    await waitForBridgedTheme(page);
+    const names = [...new Set(CONTRAST_PAIRS.flatMap(([a, b]) => [a, b]))];
 
+    for (const scheme of ["light", "dark"] as const) {
       const applied = await setScheme(page, scheme);
       expect(applied, `asked for ${scheme}, page is in ${applied}`).toBe(scheme);
       await waitForBridgedTheme(page);
 
-      const names = [...new Set(CONTRAST_PAIRS.flatMap(([a, b]) => [a, b]))];
       const rgb = await frameTokenRGB(page, names);
 
       // A token that does not resolve used to `continue`, which meant a frame
@@ -347,6 +349,6 @@ for (const plugin of ["datagrid", "chart", "logstream", "imageedit", "formbuilde
           `${plugin} (${scheme}): ${fg} on ${bg} is ${ratio.toFixed(2)}:1 (rgb ${f} on ${b}), want >= ${min}:1`
         ).toBeGreaterThanOrEqual(min);
       }
-    });
-  }
+    }
+  });
 }

@@ -22,11 +22,15 @@ const SHOTS_RE = /shots\.spec\.ts/;
 // the rate the normal e2e deliberately avoids (#66).
 const PROFILE_RE = /loadprofile\.spec\.ts/;
 
+const BIN_DIR = process.env.E2E_BIN_DIR;
+const WORKERS = Number(process.env.E2E_WORKERS ?? 1);
+const serverCmd = (name: string, pkg: string) => (BIN_DIR ? `${BIN_DIR}/${name}` : `go run ${pkg}`);
+
 export default defineConfig({
   testDir: "./tests",
   timeout: 30_000,
-  fullyParallel: false, // journeys share one persisted demo doc; run serially
-  workers: 1,
+  fullyParallel: false, // journeys within a spec file share one persisted demo doc; run serially
+  workers: Number.isFinite(WORKERS) && WORKERS > 0 ? WORKERS : 1,
   retries: 1, // absorb rare UI timing flakes; real failures fail twice
   reporter: [["list"]],
   use: {
@@ -61,10 +65,11 @@ export default defineConfig({
   // Three servers, one per app under test. baseURL points at the plugin gallery
   // because that is what most of the suite drives; the recipe journeys use the
   // absolute URLs exported from tests/recipes.ts instead. Playwright starts all
-  // three before any test runs and tears them down at the end.
+  // three before any test runs and tears them down at the end (SHOTS=1 only
+  // captures gallery routes, so it skips the two recipe servers).
   webServer: [
     {
-      command: "go run ./example",
+      command: serverCmd("example", "./example"),
       cwd: "..",
       port: PORT,
       env: {
@@ -85,25 +90,29 @@ export default defineConfig({
       reuseExistingServer: false,
       timeout: 60_000,
     },
-    {
-      command: "go run ./recipes/blogsite",
-      cwd: "..",
-      port: BLOGSITE_PORT,
-      env: { PORT: String(BLOGSITE_PORT), GOFASTR_ISOLATION_REWRITE: "0" },
-      reuseExistingServer: false,
-      timeout: 60_000,
-    },
-    {
-      // In-memory DB (BLOG_DB unset) so each run starts from the same seed and
-      // the authoring journeys below cannot inherit a post an earlier run left
-      // behind.
-      command: "go run ./recipes/blogapp",
-      cwd: "..",
-      port: BLOGAPP_PORT,
-      env: { PORT: String(BLOGAPP_PORT), GOFASTR_ISOLATION_REWRITE: "0" },
-      reuseExistingServer: false,
-      timeout: 60_000,
-    },
+    ...(SHOTS
+      ? []
+      : [
+          {
+            command: serverCmd("blogsite", "./recipes/blogsite"),
+            cwd: "..",
+            port: BLOGSITE_PORT,
+            env: { PORT: String(BLOGSITE_PORT), GOFASTR_ISOLATION_REWRITE: "0" },
+            reuseExistingServer: false,
+            timeout: 60_000,
+          },
+          {
+            // In-memory DB (BLOG_DB unset) so each run starts from the same seed and
+            // the authoring journeys below cannot inherit a post an earlier run left
+            // behind.
+            command: serverCmd("blogapp", "./recipes/blogapp"),
+            cwd: "..",
+            port: BLOGAPP_PORT,
+            env: { PORT: String(BLOGAPP_PORT), GOFASTR_ISOLATION_REWRITE: "0" },
+            reuseExistingServer: false,
+            timeout: 60_000,
+          },
+        ]),
   ],
   projects: [
     // Shots run in their own chromium-based project, present ONLY under SHOTS=1
