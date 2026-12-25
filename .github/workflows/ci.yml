@@ -345,11 +345,13 @@ jobs:
 
           printf '%s\n' $target_plugins | xargs -P 4 -I {} bash -c 'set -euo pipefail; run_one "$1"' _ {}
 
-  # Prebuild the three Go demo/recipe binaries once and typecheck the Playwright
-  # suite once so shots and every e2e shard start in <1s without installing Go
-  # or compiling the same three binaries nine times.
+      - name: typecheck e2e suite
+        run: npm --prefix e2e ci --prefer-offline --no-audit --no-fund && npm --prefix e2e run typecheck
+
+  # Prebuild the three Go demo/recipe binaries once so shots and every e2e shard
+  # start in <1s without installing Go or compiling the same binaries nine times.
   e2e-build:
-    name: build e2e servers & typecheck
+    name: build e2e servers
     runs-on: ubuntu-latest
     if: github.event_name != 'schedule'
     steps:
@@ -358,12 +360,7 @@ jobs:
         with:
           go-version-file: go.mod
           cache: true
-      - uses: actions/setup-node@v5
-        with:
-          node-version: 22
-          cache: npm
-          cache-dependency-path: e2e/package-lock.json
-      - name: build Go binaries and typecheck e2e
+      - name: build Go binaries
         run: |
           set -euo pipefail
           mkdir -p e2e-bin
@@ -373,9 +370,7 @@ jobs:
           p2=$!
           go build -ldflags="-s -w" -o e2e-bin/blogapp ./recipes/blogapp &
           p3=$!
-          (npm --prefix e2e ci --prefer-offline --no-audit --no-fund && npm --prefix e2e run typecheck) &
-          p4=$!
-          wait "$p1" "$p2" "$p3" "$p4"
+          wait "$p1" "$p2" "$p3"
       - uses: actions/upload-artifact@v4
         with:
           name: e2e-bins
