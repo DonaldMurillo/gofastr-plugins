@@ -502,19 +502,18 @@ jobs:
       fail-fast: false
       matrix:
         # Sharded across runners with duration-balanced LPT packing (e2e/shard.mjs).
-        # Within each file fullyParallel stays off so journeys sharing a demo doc
-        # remain serial, while 2 workers execute disjoint spec files concurrently
-        # on 4-core runners (a11y.spec.ts and editor-journeys.spec.ts are placed
-        # in separate shards so they never contend on richtext's "demo" doc).
+        # Each shard runs with E2E_WORKERS=1 so WebKit never starves its multi-process
+        # engine on 2-core runners and specs never contend on shared demo docs.
         #
-        # WebKit uses 4 balanced shards (bounded by editor-journeys); Chromium is
-        # ~2-3x faster so 2 balanced shards finish well ahead of WebKit while
+        # WebKit uses 5 evenly packed shards (~112s of tests each); Chromium is
+        # ~3x faster so 2 balanced shards finish well ahead of WebKit while
         # halving Chromium runner-minutes.
         include:
-          - { browser: webkit, shard: 1, total: 4 }
-          - { browser: webkit, shard: 2, total: 4 }
-          - { browser: webkit, shard: 3, total: 4 }
-          - { browser: webkit, shard: 4, total: 4 }
+          - { browser: webkit, shard: 1, total: 5 }
+          - { browser: webkit, shard: 2, total: 5 }
+          - { browser: webkit, shard: 3, total: 5 }
+          - { browser: webkit, shard: 4, total: 5 }
+          - { browser: webkit, shard: 5, total: 5 }
           - { browser: chromium, shard: 1, total: 2 }
           - { browser: chromium, shard: 2, total: 2 }
     steps:
@@ -552,7 +551,7 @@ jobs:
         working-directory: e2e
         env:
           E2E_BIN_DIR: ${{ github.workspace }}/e2e-bin
-          E2E_WORKERS: "2"
+          E2E_WORKERS: "1"
         run: |
           set -euo pipefail
           mapfile -t specs < <(node shard.mjs "${{ matrix.shard }}/${{ matrix.total }}")
