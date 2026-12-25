@@ -229,9 +229,14 @@ jobs:
           google-chrome --version
 
       # Also covers internal/registry, which validates plugins.json against the
-      # plugin packages it claims to describe.
+      # plugin packages it claims to describe. Run ./example after the other
+      # packages so parallel test binaries (pdf, posthog, speech) do not contend
+      # for CPU during TestPhase0SmokeGate's 50ms keystroke p99 measurement.
       - name: go test
-        run: go test ./... -count=1
+        run: |
+          set -euo pipefail
+          go test -count=1 $(go list ./... | grep -v '/example$')
+          go test -count=1 ./example
 
       # The keystroke gate's numbers, per run, machine-readable. #71 asks
       # whether p99 clusters near the ceiling, and that needs a distribution
