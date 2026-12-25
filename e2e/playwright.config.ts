@@ -26,6 +26,10 @@ const BIN_DIR = process.env.E2E_BIN_DIR;
 const WORKERS = Number(process.env.E2E_WORKERS ?? 1);
 const serverCmd = (name: string, pkg: string) => (BIN_DIR ? `${BIN_DIR}/${name}` : `go run ${pkg}`);
 
+const SPEC_ARGS = process.argv.filter((a) => a.includes(".spec.ts"));
+const NEED_BLOGSITE = !SHOTS && (SPEC_ARGS.length === 0 || SPEC_ARGS.some((a) => a.includes("blogsite")));
+const NEED_BLOGAPP = !SHOTS && (SPEC_ARGS.length === 0 || SPEC_ARGS.some((a) => a.includes("blogapp")));
+
 export default defineConfig({
   testDir: "./tests",
   timeout: 30_000,
@@ -65,8 +69,7 @@ export default defineConfig({
   // Three servers, one per app under test. baseURL points at the plugin gallery
   // because that is what most of the suite drives; the recipe journeys use the
   // absolute URLs exported from tests/recipes.ts instead. Playwright starts all
-  // three before any test runs and tears them down at the end (SHOTS=1 only
-  // captures gallery routes, so it skips the two recipe servers).
+  // needed servers before any test runs and tears them down at the end.
   webServer: [
     {
       command: serverCmd("example", "./example"),
@@ -90,9 +93,8 @@ export default defineConfig({
       reuseExistingServer: false,
       timeout: 60_000,
     },
-    ...(SHOTS
-      ? []
-      : [
+    ...(NEED_BLOGSITE
+      ? [
           {
             command: serverCmd("blogsite", "./recipes/blogsite"),
             cwd: "..",
@@ -101,6 +103,10 @@ export default defineConfig({
             reuseExistingServer: false,
             timeout: 60_000,
           },
+        ]
+      : []),
+    ...(NEED_BLOGAPP
+      ? [
           {
             // In-memory DB (BLOG_DB unset) so each run starts from the same seed and
             // the authoring journeys below cannot inherit a post an earlier run left
@@ -112,7 +118,8 @@ export default defineConfig({
             reuseExistingServer: false,
             timeout: 60_000,
           },
-        ]),
+        ]
+      : []),
   ],
   projects: [
     // Shots run in their own chromium-based project, present ONLY under SHOTS=1
