@@ -283,37 +283,51 @@ async function exportNow(page: Page): Promise<NonNullable<Mirror["__imageeditLas
   });
 }
 
-/** Load an image URL (http or data:) into pixels, inside the page. */
-async function pixelsOf(page: Page, src: string): Promise<{ w: number; h: number; data: number[] }> {
-  return page.evaluate(async (url) => {
-    const img = new Image();
-    const loaded = new Promise<void>((res, rej) => {
-      img.onload = () => res();
-      img.onerror = () => rej(new Error("image failed to load: " + url.slice(0, 60)));
-    });
-    img.src = url;
-    await loaded;
-    const c = document.createElement("canvas");
-    c.width = img.naturalWidth;
-    c.height = img.naturalHeight;
-    const cx = c.getContext("2d", { willReadFrequently: true })!;
-    cx.drawImage(img, 0, 0);
-    const d = cx.getImageData(0, 0, c.width, c.height);
-    return { w: c.width, h: c.height, data: Array.from(d.data) };
-  }, src);
-}
-
-/** Deterministic sample points across an image (golden-ratio spacing). */
-function samplePoints(w: number, h: number, n: number): [number, number][] {
-  const PHI = 0.6180339887498949;
-  const pts: [number, number][] = [];
-  for (let i = 0; i < n; i++) {
-    pts.push([
-      Math.floor((((i + 1) * PHI) % 1) * w),
-      Math.floor((((i * 7 + 3) * PHI) % 1) * h),
-    ]);
-  }
-  return pts;
+/** Load an image URL (http or data:) inside the page, sample n deterministic
+ * points (golden-ratio spacing), and check for red annotation ink without
+ * serializing millions of RGBA bytes across the browser IPC bridge. */
+async function inspectImage(
+  page: Page,
+  src: string,
+  n: number
+): Promise<{ w: number; h: number; samples: [number, number, number][]; sawRed: boolean }> {
+  return page.evaluate(
+    async ({ url, count }) => {
+      const img = new Image();
+      const loaded = new Promise<void>((res, rej) => {
+        img.onload = () => res();
+        img.onerror = () => rej(new Error("image failed to load: " + url.slice(0, 60)));
+      });
+      img.src = url;
+      await loaded;
+      const c = document.createElement("canvas");
+      c.width = img.naturalWidth;
+      c.height = img.naturalHeight;
+      const cx = c.getContext("2d", { willReadFrequently: true })!;
+      cx.drawImage(img, 0, 0);
+      const data = cx.getImageData(0, 0, c.width, c.height).data;
+      const PHI = 0.6180339887498949;
+      const samples: [number, number, number][] = [];
+      for (let i = 0; i < count; i++) {
+        const x = Math.floor((((i + 1) * PHI) % 1) * c.width);
+        const y = Math.floor((((i * 7 + 3) * PHI) % 1) * c.height);
+        const idx = (y * c.width + x) * 4;
+        samples.push([data[idx], data[idx + 1], data[idx + 2]]);
+      }
+      let sawRed = false;
+      for (let y = 0; y < c.height && !sawRed; y += 8) {
+        for (let x = 0; x < c.width; x += 8) {
+          const idx = (y * c.width + x) * 4;
+          if (data[idx] > 180 && data[idx + 1] < 90 && data[idx + 2] < 90) {
+            sawRed = true;
+            break;
+          }
+        }
+      }
+      return { w: c.width, h: c.height, samples, sawRed };
+    },
+    { url: src, count: n }
+  );
 }
 
 // ─── 1. mount + sandbox + no console errors + no frame network ─────────────
@@ -407,16 +421,18 @@ test("after rotate + annotation, the frame's 1:1 render and the Go-rendered expo
 
   // The export URL is same-origin (the example app's store): read it back.
   const exportUrl = new URL(exp.url, page.url()).toString();
-  const [a, b] = await Promise.all([pixelsOf(page, preview.dataUrl), pixelsOf(page, exportUrl)]);
+  const [a, b] = await Promise.all([inspectImage(page, preview.dataUrl, 120), inspectImage(page, exportUrl, 120)]);
+  expect(a.w).toBe(640);
+  expect(a.h).toBe(960);
+  expect(b.w).toBe(640);
+  expect(b.h).toBe(960);
 
-  const pts = samplePoints(a.w, a.h, 120);
   let exact = 0;
   let within = 0;
-  for (const [x, y] of pts) {
-    const i = (y * a.w + x) * 4;
-    const dr = Math.abs(a.data[i] - b.data[i]);
-    const dg = Math.abs(a.data[i + 1] - b.data[i + 1]);
-    const db = Math.abs(a.data[i + 2] - b.data[i + 2]);
+  for (let i = 0; i < a.samples.length; i++) {
+    const dr = Math.abs(a.samples[i][0] - b.samples[i][0]);
+    const dg = Math.abs(a.samples[i][1] - b.samples[i][1]);
+    const db = Math.abs(a.samples[i][2] - b.samples[i][2]);
     if (dr === 0 && dg === 0 && db === 0) exact++;
     if (dr <= 2 && dg <= 2 && db <= 2) within++;
   }
@@ -427,23 +443,9 @@ test("after rotate + annotation, the frame's 1:1 render and the Go-rendered expo
 
   // The annotation's ink is present in BOTH renders (the drag really drew,
   // and the server really re-rendered it): #D0342C strokes along the mapped
-  // rect's top border. Source rect (620,80,180,120) under rotate90 maps to
-  // output x∈[560-1-(80+120-1)…], computed generally instead:
-  // Step 8, not 2. The stroke is 4px wide and spans hundreds of pixels, so a
-  // coarse grid still finds it, and this walk runs over a full-size decoded
-  // RGBA array twice — at step 2 that is ~150k iterations per image on a runner
-  // that is already the slowest thing in CI.
-  const sawRed = (img: { w: number; h: number; data: number[] }): boolean => {
-    for (let y = 0; y < img.h; y += 8) {
-      for (let x = 0; x < img.w; x += 8) {
-        const i = (y * img.w + x) * 4;
-        if (img.data[i] > 180 && img.data[i + 1] < 90 && img.data[i + 2] < 90) return true;
-      }
-    }
-    return false;
-  };
-  expect(sawRed(a)).toBe(true);
-  expect(sawRed(b)).toBe(true);
+  // rect's top border.
+  expect(a.sawRed).toBe(true);
+  expect(b.sawRed).toBe(true);
 
   expect(consoleErrors.get(page)!).toEqual([]);
 });
@@ -498,7 +500,6 @@ test("redacting the sample's visible secret token removes it from the exported b
 
   // The exported bytes: the token region is uniformly the fill (black).
   const exportUrl = new URL(exp.url, page.url()).toString();
-  const out = await pixelsOf(page, exportUrl);
   const black = await page.evaluate(async ({ url, tok }) => {
     const img = new Image();
     img.src = url;
@@ -518,9 +519,9 @@ test("redacting the sample's visible secret token removes it from the exported b
         if (d[i] < 16 && d[i + 1] < 16 && d[i + 2] < 16) black++;
       }
     }
-    return { black, total };
+    return { w: c.width, black, total };
   }, { url: exportUrl, tok: TOKEN });
-  expect(out.w).toBe(960); // no crop/rotate in this journey
+  expect(black.w).toBe(960); // no crop/rotate in this journey
   expect(black.total).toBeGreaterThan(0);
   expect(black.black).toBe(black.total); // EVERY sampled pixel is the fill
 
