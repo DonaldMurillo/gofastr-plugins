@@ -182,17 +182,21 @@ async function awaitCalmRegime(page: Page): Promise<void> {
     }
   }
 }
-test.beforeEach(async ({ page }) => {
+test.beforeEach(async ({ page, request, baseURL }) => {
   const errors: string[] = [];
   consoleErrors.set(page, errors);
   page.on("console", (msg) => {
     if (msg.type() === "error") errors.push(msg.text());
   });
   page.on("pageerror", (err) => errors.push(String(err)));
-  // Journeys share one server (and one producer); every test starts calm so
-  // the deterministic-content assertions are not racing a previous flood.
-  await page.goto(DEMO);
-  await setRate(page, "calm");
+  // Journeys share one server (and one producer); drop the producer to calm
+  // out of band before the page opens the SSE stream so a previous flood
+  // cannot saturate navigation, and let ready(page) perform the single goto.
+  const res = await request.post(`${baseURL}${RATE}`, {
+    headers: { "Content-Type": "application/json" },
+    data: { rate: "calm" },
+  });
+  if (!res.ok()) throw new Error(`setRate(calm) failed: ${res.status()} ${await res.text()}`);
 });
 
 // ─── 1. mount + sandbox + order + ANSI + no console errors ─────────────────
