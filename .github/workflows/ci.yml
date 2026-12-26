@@ -66,18 +66,33 @@ jobs:
       # The root job alone populates this cache. Matrix jobs would each
       # compress it before discovering another runner already saved it.
       - &setup-go
+        id: go
         uses: actions/setup-go@v6
         with:
           go-version-file: go.mod
           cache: false
+      # Match setup-go v6's absolute paths and ordering so its warm main
+      # cache remains readable until the root job saves the new key.
+      - &go-cache-info
+        name: Resolve Go cache paths and runner image
+        id: go-cache-info
+        shell: bash
+        run: |
+          {
+            echo 'paths<<EOF'
+            go env GOMODCACHE GOCACHE
+            echo 'EOF'
+            echo "platform=$RUNNER_OS-${RUNNER_ARCH,,}-$ImageOS"
+          } >> "$GITHUB_OUTPUT"
       - &restore-go
         id: go-cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: &go-paths |
-            ~/go/pkg/mod
-            ~/.cache/go-build
-          key: go-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('go.mod', 'go.sum') }}
+          path: ${{ steps.go-cache-info.outputs.paths }}
+          key: go-${{ steps.go-cache-info.outputs.platform }}-${{ steps.go.outputs.go-version }}-${{ hashFiles('go.mod', 'go.sum') }}
+          restore-keys: |
+            go-${{ steps.go-cache-info.outputs.platform }}-${{ steps.go.outputs.go-version }}-
+            setup-go-${{ steps.go-cache-info.outputs.platform }}-go-${{ steps.go.outputs.go-version }}-${{ hashFiles('go.mod') }}
       - name: Check out upstream main beside this repo
         run: |
           set -euo pipefail
@@ -126,6 +141,7 @@ jobs:
     steps:
       - uses: actions/checkout@v5
       - *setup-go
+      - *go-cache-info
       - *restore-go
       - name: Upgrade to the latest gofastr release
         id: resolve
@@ -182,6 +198,7 @@ jobs:
     steps:
       - uses: actions/checkout@v5
       - *setup-go
+      - *go-cache-info
       - *restore-go
 
       # Cheapest check, so it runs first. Scoped to TRACKED .go files rather
@@ -249,7 +266,7 @@ jobs:
         if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.go-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: *go-paths
+          path: ${{ steps.go-cache-info.outputs.paths }}
           key: ${{ steps.go-cache.outputs.cache-primary-key }}
 
       # The keystroke gate's numbers, per run, machine-readable. #71 asks
@@ -279,6 +296,7 @@ jobs:
     steps:
       - uses: actions/checkout@v5
       - *setup-go
+      - *go-cache-info
       - *restore-go
 
       # Proves an ejected plugin compiles against gofastr ALONE — no
@@ -379,6 +397,7 @@ jobs:
     steps:
       - uses: actions/checkout@v5
       - *setup-go
+      - *go-cache-info
       - *restore-go
       - name: build Go binaries
         run: |
@@ -478,6 +497,7 @@ jobs:
     steps:
       - uses: actions/checkout@v5
       - *setup-go
+      - *go-cache-info
       - *restore-go
       - uses: actions/setup-node@v5
         with:
