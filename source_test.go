@@ -176,13 +176,17 @@ func TestCIBundleMatrixCoversEveryPlugin(t *testing.T) {
 	if err != nil {
 		t.Fatalf("reading ci.yml: %v", err)
 	}
-	m := regexp.MustCompile(`(?m)^\s*plugin:\s*\[([^\]]*)\]`).FindSubmatch(workflow)
+	m := regexp.MustCompile(`(?m)^\s*(?:plugin:\s*\[([^\]]*)\]|PLUGINS:\s*"([^"]*)")`).FindSubmatch(workflow)
 	if m == nil {
-		t.Fatal("no `plugin: [...]` matrix found in ci.yml; if the bundle job was " +
+		t.Fatal("no `plugin: [...]` matrix or `PLUGINS: \"...\"` list found in ci.yml; if the bundle job was " +
 			"restructured, update this guard to match")
 	}
+	raw := m[1]
+	if len(raw) == 0 {
+		raw = m[2]
+	}
 	inMatrix := map[string]bool{}
-	for _, name := range strings.Split(string(m[1]), ",") {
+	for _, name := range strings.Split(string(raw), ",") {
 		if n := strings.TrimSpace(name); n != "" {
 			inMatrix[n] = true
 		}
