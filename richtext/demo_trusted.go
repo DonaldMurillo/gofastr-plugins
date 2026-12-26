@@ -8,21 +8,6 @@ import (
 	"github.com/DonaldMurillo/gofastr/core/render"
 )
 
-// trustedDemoPage is the frameless demo served at TrustedDemoURL when the host
-// opts out of the sandbox via WithTrustedMount (DECISIONS.md "secure by
-// default, opt out"). Differences from the framed demo:
-//
-//   - NO iframe, NO broker: editor-inline.js exposes
-//     window.__gofastrRichText.mountTrusted and the small glue script below is
-//     the whole host adapter (init, hidden-field sync, save POST, upload POST).
-//   - NO token bridge: the editor's scoped stylesheet reads the page's CSS
-//     custom properties natively, so the theme toggle restyles the editor with
-//     zero plugin traffic (capabilities therefore omit theme:read).
-//   - The editor bundle runs with FULL page access — that is the opt-out.
-//
-// The %s slots are: theme tokens CSS, scoped editor stylesheet URL, save URL,
-// initial doc JSON (HTML-safe, "null" when unsaved), plugin version, inline
-// bundle URL.
 const trustedDemoPage = `<!doctype html>
 <html lang="en" data-color-scheme="%s">
 <head>
@@ -185,19 +170,13 @@ const trustedDemoPage = `<!doctype html>
 </body>
 </html>`
 
-// renderTrustedDemo builds the frameless demo page. The last-saved doc (if
-// any) is embedded as JSON so a reload round-trips it — both demos share the
-// same persisted "demo" doc; first-ever load gets the welcome document.
 func (p *Plugin) renderTrustedDemo(r *http.Request) render.HTML {
 	tokens := demoTheme().CSSCustomProperties()
 	docJSON, ok := p.LoadDoc(r.Context(), defaultDocID)
 	if !ok || strings.TrimSpace(docJSON) == "" {
 		docJSON = welcomeDoc
 	}
-	// A "</script>"-bearing doc must not terminate the JSON script block.
 	docJSON = strings.ReplaceAll(docJSON, "</", `<\/`)
-	// Placeholder splice AFTER formatting for the "%"-bearing shell CSS
-	// (see renderDemo).
 	page := fmt.Sprintf(trustedDemoPage, schemeFromCookie(r), tokens, ScopedCSSURL, SaveURL, Version, docJSON, InlineJSURL)
 	return render.HTML(strings.Replace(page, "{{SHELL_CSS}}", demoShellCSS, 1))
 }

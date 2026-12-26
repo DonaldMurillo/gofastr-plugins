@@ -5,22 +5,12 @@ import (
 	"net/http"
 )
 
-// handleSave implements POST SaveURL (protocol-v1.md §10). It parses the
-// {docId, doc, source, schemaVersion} envelope, gates on document:write, and
-// delegates to the configured save handler.
-//
-// Encoding note: this is JSON. The host adapter POSTs a JSON body with `doc` as
-// the canonical {source:"…"} object and `source` as the raw mermaid text; `doc`
-// is decoded as json.RawMessage so the canonical blob survives verbatim. The
-// handler normalizes either form into SaveRequest.Source.
 func (p *Plugin) handleSave(w http.ResponseWriter, r *http.Request) {
 	if !p.allow(r, "document:write") {
 		writeJSONError(w, http.StatusForbidden, "E_CAPABILITY_DENIED", "")
 		return
 	}
-	// A mermaid source is small text; cap the body so an oversized POST can't
-	// be buffered wholesale (DoS guard — same rationale as the richtext plugin).
-	r.Body = http.MaxBytesReader(w, r.Body, 1<<20) // 1 MiB
+	r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
 	var body struct {
 		DocID         string          `json:"docId"`
 		Doc           json.RawMessage `json:"doc"`
@@ -37,16 +27,11 @@ func (p *Plugin) handleSave(w http.ResponseWriter, r *http.Request) {
 	if body.SchemaVersion == "" {
 		body.SchemaVersion = SchemaVersion
 	}
-	// Prefer the explicit `source` field; fall back to {source} inside `doc`.
 	source := body.Source
 	if source == "" {
 		source = sourceFromDoc(body.Doc)
 	}
-	req := SaveRequest{
-		DocID:         body.DocID,
-		Source:        source,
-		SchemaVersion: body.SchemaVersion,
-	}
+	req := SaveRequest{DocID: body.DocID, Source: source, SchemaVersion: body.SchemaVersion}
 	if err := p.saveHandler(r.Context(), req); err != nil {
 		writeJSONError(w, http.StatusInternalServerError, "E_SAVE", err.Error())
 		return
@@ -54,9 +39,6 @@ func (p *Plugin) handleSave(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]string{"status": "ok", "docId": req.DocID})
 }
 
-// sourceFromDoc extracts the diagram source from a canonical {source:"…"} doc
-// blob, collapsing null / absent to "" so the editor starts empty and the demo
-// round-trip stays clean.
 func sourceFromDoc(raw json.RawMessage) string {
 	if len(raw) == 0 || string(raw) == "null" {
 		return ""
@@ -64,7 +46,7 @@ func sourceFromDoc(raw json.RawMessage) string {
 	var doc struct {
 		Source string `json:"source"`
 	}
-	if err := json.Unmarshal(raw, &doc); err == nil {
+	if json.Unmarshal(raw, &doc) == nil {
 		return doc.Source
 	}
 	return ""

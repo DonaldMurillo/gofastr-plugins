@@ -22,17 +22,12 @@ func full() sitefooter.Config {
 func TestRenderFooterLandmarks(t *testing.T) {
 	html := string(sitefooter.Render(full()))
 	for _, want := range []string{
-		// The contentinfo landmark, owned by this package's style.
 		"<footer", `role="contentinfo"`, `data-cui-scope="sitefooter"`,
-		// The measure-taking inner, the lead-over-columns top, the note.
 		`class="inner"`, `class="top"`, `class="columns"`, `class="note"`,
-		// The brand links home; the columns are titled lists.
-		`class="brand"`, `href="/"`, "Example",
-		`class="title"`, "Product", `class="links"`, `href="/about"`,
-		"© 2026 Example",
+		`class="brand"`, `href="/"`, "Example", `class="title"`, "Product", `class="links"`, `href="/about"`, "© 2026 Example",
 	} {
 		if !strings.Contains(html, want) {
-			t.Errorf("rendered footer missing %q:\n%s", want, html)
+			t.Errorf("missing %q:\n%s", want, html)
 		}
 	}
 }
@@ -40,17 +35,16 @@ func TestRenderFooterLandmarks(t *testing.T) {
 func TestRenderTaglineAndNoteOptional(t *testing.T) {
 	cfg := full()
 	cfg.Tagline, cfg.Note = "", ""
-	html := string(sitefooter.Render(cfg))
+	without := string(sitefooter.Render(cfg))
 	for _, banned := range []string{`class="tagline"`, `class="note"`, "One line about the app.", "© 2026"} {
-		if strings.Contains(html, banned) {
-			t.Errorf("empty Tagline/Note should draw neither (%q present):\n%s", banned, html)
+		if strings.Contains(without, banned) {
+			t.Errorf("unexpected %q:\n%s", banned, without)
 		}
 	}
-
 	with := string(sitefooter.Render(full()))
 	for _, want := range []string{`class="tagline"`, "One line about the app.", `class="note"`} {
 		if !strings.Contains(with, want) {
-			t.Errorf("Tagline and Note should draw (%q missing):\n%s", want, with)
+			t.Errorf("missing %q:\n%s", want, with)
 		}
 	}
 }

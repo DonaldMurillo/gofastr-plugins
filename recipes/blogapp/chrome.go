@@ -1,7 +1,5 @@
 package main
 
-// Shared shell and the pieces both the public pages and the admin reuse.
-
 import (
 	"context"
 	"fmt"
@@ -9,36 +7,25 @@ import (
 	"strings"
 	"unicode"
 
+	"github.com/DonaldMurillo/gofastr-plugins/recipes/blogapp/sitefooter"
+	"github.com/DonaldMurillo/gofastr-plugins/recipes/blogapp/siteheader"
 	appui "github.com/DonaldMurillo/gofastr/core-ui/app"
 	"github.com/DonaldMurillo/gofastr/core/render"
 	"github.com/DonaldMurillo/gofastr/framework/ui"
-
-	"github.com/DonaldMurillo/gofastr-plugins/recipes/blogapp/sitefooter"
-	"github.com/DonaldMurillo/gofastr-plugins/recipes/blogapp/siteheader"
 )
 
 const (
-	siteName = "Written in the browser"
-	tagline  = "A blog whose posts live in SQLite and are written with the rich text editor."
-
-	// recipeSourceURL is where this recipe's code lives.
+	siteName        = "Written in the browser"
+	tagline         = "A blog whose posts live in SQLite and are written with the rich text editor."
 	recipeSourceURL = "https://github.com/DonaldMurillo/gofastr-plugins/tree/main/recipes/blogapp"
-
-	// postsPerPage is the public listing window.
-	postsPerPage = 4
+	postsPerPage    = 4
 )
 
-// newLayout builds the site shell: the recipe's own siteheader and
-// sitefooter packages (copied with `gofastr generate package`, then this
-// repo's to edit) around the routed content. The build function's ctx is
-// the live request context, so the header's "Admin" link — a per-request
-// fact — is read here, inside the build, rather than through an adapter.
 func (a *app) newLayout() *appui.Layout {
 	return appui.NewLayout("site", appui.LayoutSpec{}, func(ctx context.Context, l *appui.LayoutTree) render.HTML {
 		actions := []render.HTML{ui.ThemeToggle(ui.ThemeToggleConfig{})}
 		if isAdmin(ctx) {
-			actions = append(actions,
-				ui.LinkButton(ui.LinkButtonConfig{Label: "Admin", Href: "/admin", Variant: ui.ButtonSecondary, Size: ui.ButtonSizeSmall}))
+			actions = append(actions, ui.LinkButton(ui.LinkButtonConfig{Label: "Admin", Href: "/admin", Variant: ui.ButtonSecondary, Size: ui.ButtonSizeSmall}))
 		}
 		return ui.Stack(ui.StackConfig{Screen: true, StickyHeader: true, Gap: ui.GapNone},
 			siteheader.Render(siteheader.Config{
@@ -48,12 +35,6 @@ func (a *app) newLayout() *appui.Layout {
 					{Label: "Posts", Href: "/"},
 					{Label: "Tags", Href: "/tags", Section: true},
 					{Label: "Archive", Href: "/archive"},
-					// A nav link, not a search box in Actions: the links
-					// render twice (desktop bar plus phone menu), so a form
-					// control with a fixed id there would appear twice in
-					// the DOM — a duplicate-id a11y violation. Actions
-					// render once, but the search page is a destination
-					// either way, and repeating a link href is harmless.
 					{Label: "Search", Href: "/search"},
 				},
 				Actions: ui.Cluster(ui.ClusterConfig{Gap: ui.GapSM, Align: ui.AlignCenter}, actions...),
@@ -63,19 +44,9 @@ func (a *app) newLayout() *appui.Layout {
 				Name:    siteName,
 				Tagline: tagline,
 				Columns: []sitefooter.Column{
-					{Title: "Read", Links: []sitefooter.Link{
-						{Label: "All posts", Href: "/"},
-						{Label: "Archive", Href: "/archive"},
-						{Label: "Tags", Href: "/tags"},
-					}},
-					{Title: "Subscribe", Links: []sitefooter.Link{
-						{Label: "RSS", Href: "/feed.xml"},
-						{Label: "Sitemap", Href: "/sitemap.xml"},
-					}},
-					{Title: "Write", Links: []sitefooter.Link{
-						{Label: "Admin", Href: "/admin"},
-						{Label: "Source on GitHub", Href: recipeSourceURL},
-					}},
+					{Title: "Read", Links: []sitefooter.Link{{Label: "All posts", Href: "/"}, {Label: "Archive", Href: "/archive"}, {Label: "Tags", Href: "/tags"}}},
+					{Title: "Subscribe", Links: []sitefooter.Link{{Label: "RSS", Href: "/feed.xml"}, {Label: "Sitemap", Href: "/sitemap.xml"}}},
+					{Title: "Write", Links: []sitefooter.Link{{Label: "Admin", Href: "/admin"}, {Label: "Source on GitHub", Href: recipeSourceURL}}},
 				},
 				Note: "Posts are stored as ProseMirror JSON and rendered server-side; readers load no editor.",
 			}),
@@ -83,20 +54,12 @@ func (a *app) newLayout() *appui.Layout {
 	})
 }
 
-// ─── Shared rendering ────────────────────────────────────────────────
-
 func postCard(p *Post) render.HTML {
-	return ui.Card(ui.CardConfig{
-		Heading:     p.Title,
-		Description: p.Summary,
-		Href:        "/posts/" + p.Slug,
-		Footer:      ui.Muted(render.Text(postMeta(p))),
-	})
+	return ui.Card(ui.CardConfig{Heading: p.Title, Description: p.Summary, Href: "/posts/" + p.Slug, Footer: ui.Muted(render.Text(postMeta(p)))})
 }
 
 func postMeta(p *Post) string {
-	parts := []string{p.Date().Format("2 January 2006"), strconv.Itoa(p.ReadingMinutes()) + " min read"}
-	return strings.Join(parts, " · ")
+	return p.Date().Format("2 January 2006") + " · " + strconv.Itoa(p.ReadingMinutes()) + " min read"
 }
 
 func tagChips(tags []string) render.HTML {
@@ -113,10 +76,8 @@ func tagChips(tags []string) render.HTML {
 func postList(posts []*Post, emptyTitle, emptyDescription string) render.HTML {
 	if len(posts) == 0 {
 		return ui.EmptyState(ui.EmptyStateConfig{
-			Title:        emptyTitle,
-			Description:  emptyDescription,
-			HeadingLevel: 2,
-			Action:       ui.LinkButton(ui.LinkButtonConfig{Label: "All posts", Href: "/", Variant: ui.ButtonSecondary}),
+			Title: emptyTitle, Description: emptyDescription, HeadingLevel: 2,
+			Action: ui.LinkButton(ui.LinkButtonConfig{Label: "All posts", Href: "/", Variant: ui.ButtonSecondary}),
 		})
 	}
 	cards := make([]render.HTML, 0, len(posts))
@@ -133,9 +94,6 @@ func statusBadge(p *Post) render.HTML {
 	return ui.StatusBadge(ui.StatusBadgeConfig{Label: "Draft", Variant: ui.StatusNeutral})
 }
 
-// ─── Small helpers ───────────────────────────────────────────────────
-
-// TagSlug normalizes a tag (or a title) into a URL segment.
 func TagSlug(s string) string {
 	var b strings.Builder
 	lastDash := true
@@ -159,7 +117,6 @@ func plural(n int, one, many string) string {
 	return many
 }
 
-// pager renders the older/newer controls for the public listing.
 func pager(page, total int) render.HTML {
 	var newer, older render.HTML
 	if page > 1 {
@@ -174,8 +131,5 @@ func pager(page, total int) render.HTML {
 	}
 	return render.Tag("nav", map[string]string{"aria-label": "Pagination"},
 		ui.Cluster(ui.ClusterConfig{Gap: ui.GapMD, Align: ui.AlignCenter, Justify: ui.JustifyBetween},
-			newer,
-			ui.Muted(render.Text(fmt.Sprintf("Page %d of %d", page, total))),
-			older,
-		))
+			newer, ui.Muted(render.Text(fmt.Sprintf("Page %d of %d", page, total))), older))
 }

@@ -2,6 +2,7 @@ package datagrid
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/csv"
 	"encoding/json"
@@ -9,6 +10,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -20,9 +22,6 @@ import (
 	"github.com/DonaldMurillo/gofastr/framework"
 )
 
-// --- test fixtures ----------------------------------------------------------
-
-// testColumns mirrors the example demo doc's shape at a smaller scale.
 func testColumns() []Column {
 	return []Column{
 		{Field: "id", Header: "ID", Width: 120, Sortable: true},
@@ -31,54 +30,32 @@ func testColumns() []Column {
 	}
 }
 
-// testDataset is a deterministic 1,000-row source with an edit overlay — the
-// example app's shape, shrunk. Sorting is NUMERIC for type:"number" columns
-// (parsed from the string cells), substring filter is case-insensitive, and
-// cell writes land in an overlay the rows read back. It exists to prove the
-// plugin's contract: sort/filter/paging happen in the SOURCE (host side),
-// never in the frame.
 type testDataset struct {
 	mu    sync.RWMutex
-	edits map[string]map[string]string // rowID → field → value
+	edits map[string]map[string]string
 }
 
 const testRows = 1000
 
 func (d *testDataset) baseRow(n int) Row {
-	amountTenths := (n * 7919) % 9973
-	cells := map[string]string{
-		"id":     fmt.Sprintf("ROW-%06d", n),
-		"name":   fmt.Sprintf("User %d", n),
-		"amount": fmt.Sprintf("%d.%d", amountTenths/10, amountTenths%10),
-	}
+	amt := (n * 7919) % 9973
+	cells := map[string]string{"id": fmt.Sprintf("ROW-%06d", n), "name": fmt.Sprintf("User %d", n), "amount": fmt.Sprintf("%d.%d", amt/10, amt%10)}
 	d.mu.RLock()
-	if byField, ok := d.edits[cells["id"]]; ok {
-		for k, v := range byField {
-			cells[k] = v
-		}
+	for k, v := range d.edits[cells["id"]] {
+		cells[k] = v
 	}
 	d.mu.RUnlock()
 	return Row{ID: cells["id"], Cells: cells}
 }
 
-func numericColumns(cols []Column) map[string]bool {
-	out := map[string]bool{}
-	for _, c := range cols {
-		if c.Type == "number" {
-			out[c.Field] = true
-		}
-	}
-	return out
-}
-
 func (d *testDataset) rows(_ context.Context, q RowsQuery) (RowsPage, error) {
 	idx := make([]int, 0, testRows)
+	lf := strings.ToLower(q.Filter)
 	for n := range testRows {
-		if q.Filter != "" {
-			row := d.baseRow(n)
+		if lf != "" {
 			hit := false
-			for _, v := range row.Cells {
-				if strings.Contains(strings.ToLower(v), strings.ToLower(q.Filter)) {
+			for _, v := range d.baseRow(n).Cells {
+				if strings.Contains(strings.ToLower(v), lf) {
 					hit = true
 					break
 				}
@@ -89,31 +66,27 @@ func (d *testDataset) rows(_ context.Context, q RowsQuery) (RowsPage, error) {
 		}
 		idx = append(idx, n)
 	}
-	num := numericColumns(q.Columns)
+	num := map[string]bool{}
+	for _, c := range q.Columns {
+		if c.Type == "number" {
+			num[c.Field] = true
+		}
+	}
 	sort.SliceStable(idx, func(a, b int) bool {
 		ra, rb := d.baseRow(idx[a]), d.baseRow(idx[b])
 		for _, s := range q.Sort {
 			va, vb := ra.Cells[s.Field], rb.Cells[s.Field]
-			var cmp int
+			c := strings.Compare(va, vb)
 			if num[s.Field] {
 				fa, _ := strconv.ParseFloat(va, 64)
 				fb, _ := strconv.ParseFloat(vb, 64)
-				switch {
-				case fa < fb:
-					cmp = -1
-				case fa > fb:
-					cmp = 1
-				default:
-					cmp = 0 // equal numeric keys: fall through to the NEXT key
-				}
-			} else {
-				cmp = strings.Compare(va, vb)
+				c = cmp.Compare(fa, fb)
 			}
 			if s.Dir == "desc" {
-				cmp = -cmp
+				c = -c
 			}
-			if cmp != 0 {
-				return cmp < 0
+			if c != 0 {
+				return c < 0
 			}
 		}
 		return false
@@ -122,10 +95,7 @@ func (d *testDataset) rows(_ context.Context, q RowsQuery) (RowsPage, error) {
 	if q.StartRow >= len(idx) {
 		return RowsPage{Rows: []Row{}, LastRow: lastRow}, nil
 	}
-	end := q.EndRow
-	if end > len(idx) {
-		end = len(idx)
-	}
+	end := min(q.EndRow, len(idx))
 	page := make([]Row, 0, end-q.StartRow)
 	for _, n := range idx[q.StartRow:end] {
 		page = append(page, d.baseRow(n))
@@ -146,7 +116,7 @@ func (d *testDataset) writeCell(_ context.Context, req CellWriteRequest) error {
 	return nil
 }
 
-func newTestApp(t *testing.T, opts ...Option) (*framework.App, *Plugin) {
+func newTestServer(t *testing.T, opts ...Option) (*httptest.Server, *Plugin) {
 	t.Helper()
 	p := New(opts...)
 	app := framework.NewApp(framework.WithConfig(framework.AppConfig{Name: "datagrid-test"}))
@@ -154,297 +124,168 @@ func newTestApp(t *testing.T, opts ...Option) (*framework.App, *Plugin) {
 	if err := app.InitPlugins(); err != nil {
 		t.Fatalf("InitPlugins: %v", err)
 	}
-	return app, p
+	srv := httptest.NewServer(app.Router())
+	t.Cleanup(srv.Close)
+	return srv, p
 }
 
-// fullTestApp wires every handler so the demo page and all routes exist.
-func fullTestApp(t *testing.T) (*framework.App, *Plugin, *testDataset) {
+func fullTestServer(t *testing.T) (*httptest.Server, *Plugin, *testDataset) {
 	t.Helper()
 	ds := &testDataset{}
-	app, p := newTestApp(t,
-		WithDevGrantAll(),
-		WithDemoPage(),
-		WithRowsSource(ds.rows),
-		WithCellWriteHandler(ds.writeCell),
-		WithExportHandler(func(_ context.Context, req ExportRequest) (string, error) {
-			return "/datagrid/exported/test", nil
-		}),
-		WithDemoDoc(Doc{SchemaVersion: SchemaVersion, Columns: testColumns(), PageSize: 100}),
-	)
-	return app, p, ds
+	srv, p := newTestServer(t, WithDevGrantAll(), WithDemoPage(), WithRowsSource(ds.rows), WithCellWriteHandler(ds.writeCell),
+		WithExportHandler(func(context.Context, ExportRequest) (string, error) { return "/datagrid/exported/test", nil }),
+		WithDemoDoc(Doc{SchemaVersion: SchemaVersion, Columns: testColumns(), PageSize: 100}))
+	return srv, p, ds
+}
+
+func doReq(t *testing.T, resp *http.Response, err error, label string) (*http.Response, string) {
+	t.Helper()
+	if err != nil {
+		t.Fatalf("%s: %v", label, err)
+	}
+	raw, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	return resp, string(raw)
+}
+
+func getURL(t *testing.T, url string) (*http.Response, string) {
+	t.Helper()
+	resp, err := http.Get(url)
+	return doReq(t, resp, err, "GET "+url)
+}
+
+func postRaw(t *testing.T, url, body string) (*http.Response, string) {
+	t.Helper()
+	resp, err := http.Post(url, "application/json", strings.NewReader(body))
+	return doReq(t, resp, err, "POST "+url)
 }
 
 func postJSON(t *testing.T, url string, body any) (*http.Response, string) {
 	t.Helper()
 	payload, err := json.Marshal(body)
 	if err != nil {
-		t.Fatalf("marshal payload: %v", err)
+		t.Fatalf("marshal: %v", err)
 	}
-	resp, err := http.Post(url, "application/json", strings.NewReader(string(payload)))
-	if err != nil {
-		t.Fatalf("POST %s: %v", url, err)
-	}
+	return postRaw(t, url, string(payload))
+}
+
+func postCtx(h http.Handler, url, body string, ctx context.Context) (*http.Response, string) {
+	req := httptest.NewRequest(http.MethodPost, url, strings.NewReader(body)).WithContext(ctx)
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	resp := rec.Result()
 	raw, _ := io.ReadAll(resp.Body)
 	resp.Body.Close()
 	return resp, string(raw)
 }
 
-// postRaw posts a literal body string — for envelope-strictness tests that
-// need bytes a struct marshal can never produce (trailing garbage).
-func postRaw(t *testing.T, url string, body string) (*http.Response, string) {
+func mustRowsPage(t *testing.T, srv *httptest.Server, body map[string]any) RowsPage {
 	t.Helper()
-	resp, err := http.Post(url, "application/json", strings.NewReader(body))
-	if err != nil {
-		t.Fatalf("POST %s: %v", url, err)
+	resp, raw := postJSON(t, srv.URL+RowsURL, body)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("rows status=%d body=%s", resp.StatusCode, raw)
 	}
-	raw, _ := io.ReadAll(resp.Body)
-	resp.Body.Close()
-	return resp, string(raw)
+	var page RowsPage
+	if err := json.Unmarshal([]byte(raw), &page); err != nil {
+		t.Fatalf("decode rows: %v", err)
+	}
+	return page
 }
-
-// --- assets -----------------------------------------------------------------
 
 func TestInitServesAssetsWithCorrectContentTypes(t *testing.T) {
-	app, _, _ := fullTestApp(t)
-	srv := httptest.NewServer(app.Router())
-	defer srv.Close()
-
-	cases := []struct{ path, wantCT string }{
+	srv, _, _ := fullTestServer(t)
+	for _, c := range []struct{ path, wantCT string }{
 		{GridHTMLURL, "text/html; charset=utf-8"},
 		{GridJSURL, "text/javascript; charset=utf-8"},
 		{GridCSSURL, "text/css; charset=utf-8"},
 		{AdapterScriptURL, "text/javascript; charset=utf-8"},
 		{ConfigScriptURL, "text/javascript; charset=utf-8"},
-	}
-	for _, c := range cases {
-		resp, err := http.Get(srv.URL + c.path)
-		if err != nil {
-			t.Fatalf("GET %s: %v", c.path, err)
-		}
-		body, _ := io.ReadAll(resp.Body)
-		resp.Body.Close()
-		if resp.Header.Get("Content-Type") != c.wantCT {
-			t.Errorf("%s: content-type=%q want %q", c.path, resp.Header.Get("Content-Type"), c.wantCT)
-		}
-		if resp.StatusCode != http.StatusOK {
-			t.Errorf("%s: status=%d body=%s", c.path, resp.StatusCode, body)
+	} {
+		resp, body := getURL(t, srv.URL+c.path)
+		if resp.Header.Get("Content-Type") != c.wantCT || resp.StatusCode != http.StatusOK {
+			t.Errorf("%s: status=%d ct=%q body=%s", c.path, resp.StatusCode, resp.Header.Get("Content-Type"), body)
 		}
 	}
 }
 
-// TestFramedAssetsCarryHeaderRelaxation proves the platform AssetServer carries
-// the framing/CORP/CSP relaxation that lets the host frame its OWN grid
-// document, AND that the fixed framedCSP carries connect-src 'none' + sandbox
-// allow-scripts — the directives that make every page of rows cross the
-// bridge instead of being fetched by the frame.
-//
-// form-action is checked alongside them because it closes the one exfiltration
-// path connect-src cannot: a form submits by NAVIGATING, so a frame granted
-// allow-forms could POST what it had read to any origin it liked. The
-// directives are three halves of one guarantee, and a regression in any of
-// them would leave the other two looking fine.
 func TestFramedAssetsCarryHeaderRelaxation(t *testing.T) {
-	app, _, _ := fullTestApp(t)
-	srv := httptest.NewServer(app.Router())
-	defer srv.Close()
-
+	srv, _, _ := fullTestServer(t)
 	for _, path := range []string{GridHTMLURL, GridJSURL, GridCSSURL} {
-		resp, err := http.Get(srv.URL + path)
-		if err != nil {
-			t.Fatalf("GET %s: %v", path, err)
-		}
-		_, _ = io.ReadAll(resp.Body)
-		resp.Body.Close()
-		if resp.StatusCode != http.StatusOK {
-			t.Fatalf("%s: status=%d", path, resp.StatusCode)
-		}
+		resp, _ := getURL(t, srv.URL+path)
 		csp := resp.Header.Get("Content-Security-Policy")
-		if !strings.Contains(csp, "connect-src 'none'") {
-			t.Errorf("%s: framed CSP missing connect-src 'none': %q", path, csp)
-		}
-		if !strings.Contains(csp, "sandbox allow-scripts") {
-			t.Errorf("%s: framed CSP missing sandbox allow-scripts: %q", path, csp)
-		}
-		if !strings.Contains(csp, "form-action 'none'") {
-			t.Errorf("%s: framed CSP missing form-action 'none': %q", path, csp)
-		}
-		if resp.Header.Get("Cross-Origin-Resource-Policy") == "" {
-			t.Errorf("%s: missing CORP relaxation", path)
+		if resp.StatusCode != http.StatusOK || !strings.Contains(csp, "connect-src 'none'") || !strings.Contains(csp, "sandbox allow-scripts") ||
+			!strings.Contains(csp, "form-action 'none'") || resp.Header.Get("Cross-Origin-Resource-Policy") == "" {
+			t.Errorf("%s: bad headers status=%d csp=%q corp=%q", path, resp.StatusCode, csp, resp.Header.Get("Cross-Origin-Resource-Policy"))
 		}
 	}
 }
 
 func TestDemoPageContainsMountAndBroker(t *testing.T) {
-	app, _, _ := fullTestApp(t)
-	srv := httptest.NewServer(app.Router())
-	defer srv.Close()
-
-	resp, err := http.Get(srv.URL + DemoURL)
-	if err != nil {
-		t.Fatalf("GET demo: %v", err)
-	}
-	body, _ := io.ReadAll(resp.Body)
-	resp.Body.Close()
-	page := string(body)
-	for _, want := range []string{
-		`data-fui-plugin="datagrid"`,
-		pluginhost.BrokerScriptURL,
-		AdapterScriptURL,
-		ConfigScriptURL,
-	} {
+	srv, _, _ := fullTestServer(t)
+	_, page := getURL(t, srv.URL+DemoURL)
+	for _, want := range []string{`data-fui-plugin="datagrid"`, pluginhost.BrokerScriptURL, AdapterScriptURL, ConfigScriptURL} {
 		if !strings.Contains(page, want) {
 			t.Errorf("demo page missing %q", want)
 		}
 	}
 }
 
-// TestMountPublishesFieldName pins the MountConfig.Field wiring: the mount
-// marker must carry the hidden-input name (data-fui-plugin-field) so the
-// adapter mirrors the doc into the field THIS mount named — a custom name
-// that never reaches the adapter silently loses its view state on submit.
 func TestMountPublishesFieldName(t *testing.T) {
-	custom := Mount(MountConfig{DocID: "orders", Field: "orders_view", Doc: `{"pageSize":50}`})
-	html := string(custom)
-	for _, want := range []string{
-		`data-fui-plugin-field="orders_view"`,
-		`name="orders_view"`,
-	} {
+	html := string(Mount(MountConfig{DocID: "orders", Field: "orders_view", Doc: `{"pageSize":50}`}))
+	for _, want := range []string{`data-fui-plugin-field="orders_view"`, `name="orders_view"`} {
 		if !strings.Contains(html, want) {
-			t.Errorf("Mount(custom field) missing %q in:\n%s", want, html)
+			t.Errorf("Mount(custom) missing %q", want)
 		}
 	}
-	def := Mount(MountConfig{DocID: "orders"})
-	if !strings.Contains(string(def), `data-fui-plugin-field="datagrid_doc"`) {
-		t.Errorf("Mount(default) missing data-fui-plugin-field=\"datagrid_doc\":\n%s", def)
+	if def := string(Mount(MountConfig{DocID: "orders"})); !strings.Contains(def, `data-fui-plugin-field="datagrid_doc"`) {
+		t.Errorf("Mount(default) missing default field")
 	}
 }
 
-// --- /rows: server-side sort, filter, paging --------------------------------
-
 func TestRowsRoundTripSortsAndFiltersServerSide(t *testing.T) {
-	app, _, _ := fullTestApp(t)
-	srv := httptest.NewServer(app.Router())
-	defer srv.Close()
-
-	// Sort by amount asc: (n*7919)%9973 is minimized at n=0 (0.0), so the
-	// first row of the sorted view must be ROW-000000 — proof the sort ran
-	// in the SOURCE, not wherever the caller sits.
-	resp, raw := postJSON(t, srv.URL+RowsURL, map[string]any{
-		"docId": "demo", "startRow": 0, "endRow": 3,
-		"sort":    []map[string]any{{"field": "amount", "dir": "asc"}},
-		"columns": testColumns(),
-	})
-	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("rows status=%d body=%s", resp.StatusCode, raw)
+	srv, _, _ := fullTestServer(t)
+	page := mustRowsPage(t, srv, map[string]any{"docId": "demo", "startRow": 0, "endRow": 3, "sort": []map[string]any{{"field": "amount", "dir": "asc"}}, "columns": testColumns()})
+	if len(page.Rows) != 3 || page.LastRow != testRows || page.Rows[0].ID != "ROW-000000" || page.Rows[0].Cells["amount"] != "0.0" {
+		t.Fatalf("asc page = %+v", page)
 	}
-	var page RowsPage
-	if err := json.Unmarshal([]byte(raw), &page); err != nil {
-		t.Fatalf("decode rows: %v", err)
-	}
-	if len(page.Rows) != 3 || page.LastRow != testRows {
-		t.Fatalf("page len=%d lastRow=%d", len(page.Rows), page.LastRow)
-	}
-	if page.Rows[0].ID != "ROW-000000" || page.Rows[0].Cells["amount"] != "0.0" {
-		t.Fatalf("server-side sort asc: first row = %v", page.Rows[0])
-	}
-	// Numeric, not lexicographic: "997.2" must sort above "100.5"-style
-	// strings that lexicographic order would misplace.
-	// Numeric desc: brute-force the expected max straight from the formula
-	// (independent of the sort under test), then demand the first row of the
-	// desc-sorted page matches it.
 	maxT, maxN := -1, -1
 	for n := range testRows {
 		if v := (n * 7919) % 9973; v > maxT {
 			maxT, maxN = v, n
 		}
 	}
-	resp, raw = postJSON(t, srv.URL+RowsURL, map[string]any{
-		"docId": "demo", "startRow": 0, "endRow": 1,
-		"sort":    []map[string]any{{"field": "amount", "dir": "desc"}},
-		"columns": testColumns(),
-	})
-	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("rows desc status=%d", resp.StatusCode)
+	page = mustRowsPage(t, srv, map[string]any{"docId": "demo", "startRow": 0, "endRow": 1, "sort": []map[string]any{{"field": "amount", "dir": "desc"}}, "columns": testColumns()})
+	if wantID, wantAmt := fmt.Sprintf("ROW-%06d", maxN), fmt.Sprintf("%d.%d", maxT/10, maxT%10); page.Rows[0].ID != wantID || page.Rows[0].Cells["amount"] != wantAmt {
+		t.Fatalf("numeric desc = %v want %s/%s", page.Rows[0], wantID, wantAmt)
 	}
-	if err := json.Unmarshal([]byte(raw), &page); err != nil {
-		t.Fatalf("decode rows: %v", err)
-	}
-	wantID := fmt.Sprintf("ROW-%06d", maxN)
-	wantAmount := fmt.Sprintf("%d.%d", maxT/10, maxT%10)
-	if page.Rows[0].ID != wantID || page.Rows[0].Cells["amount"] != wantAmount {
-		t.Fatalf("numeric desc: first row = %s/%s, want %s/%s",
-			page.Rows[0].ID, page.Rows[0].Cells["amount"], wantID, wantAmount)
-	}
-
-	// Filter: "User 42" matches ROW-000042 (and any name containing it).
-	resp, raw = postJSON(t, srv.URL+RowsURL, map[string]any{
-		"docId": "demo", "startRow": 0, "endRow": 100,
-		"filter": "USER 42", "columns": testColumns(),
-	})
-	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("rows filtered status=%d", resp.StatusCode)
-	}
-	if err := json.Unmarshal([]byte(raw), &page); err != nil {
-		t.Fatalf("decode rows: %v", err)
-	}
+	page = mustRowsPage(t, srv, map[string]any{"docId": "demo", "startRow": 0, "endRow": 100, "filter": "USER 42", "columns": testColumns()})
 	if page.LastRow < 1 || page.Rows[0].ID != "ROW-000042" {
-		t.Fatalf("filter: lastRow=%d first=%v", page.LastRow, page.Rows[0])
+		t.Fatalf("filter page = %+v", page)
 	}
 }
 
-// TestRowsProjectedToRequestedColumns pins the projection: a request for one
-// column ships exactly that column's cells across the bridge, not every field
-// the source happens to return — the frame is untrusted and gets what it
-// asked for, nothing more.
 func TestRowsProjectedToRequestedColumns(t *testing.T) {
-	app, _, _ := fullTestApp(t)
-	srv := httptest.NewServer(app.Router())
-	defer srv.Close()
-
-	resp, raw := postJSON(t, srv.URL+RowsURL, map[string]any{
-		"docId": "demo", "startRow": 0, "endRow": 5,
-		"columns": []map[string]any{{"field": "name", "header": "Name"}},
-	})
-	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("rows status=%d body=%s", resp.StatusCode, raw)
-	}
-	var page RowsPage
-	if err := json.Unmarshal([]byte(raw), &page); err != nil {
-		t.Fatalf("decode rows: %v", err)
-	}
+	srv, _, _ := fullTestServer(t)
+	page := mustRowsPage(t, srv, map[string]any{"docId": "demo", "startRow": 0, "endRow": 5, "columns": []map[string]any{{"field": "name", "header": "Name"}}})
 	if len(page.Rows) != 5 {
 		t.Fatalf("page len=%d", len(page.Rows))
 	}
 	for _, row := range page.Rows {
-		if len(row.Cells) != 1 {
-			t.Fatalf("row %s cells=%v, want exactly the requested column", row.ID, row.Cells)
-		}
-		if row.Cells["name"] == "" {
-			t.Fatalf("row %s missing the requested name cell", row.ID)
+		if len(row.Cells) != 1 || row.Cells["name"] == "" {
+			t.Fatalf("row %s cells=%v", row.ID, row.Cells)
 		}
 	}
 }
 
-// TestTwoKeySortAppliesSecondaryKeyOnTies pins the source's chained-sort
-// contract: when the FIRST key ties, the second key decides. The fixture's
-// amount formula yields distinct values, so the tie is created through the
-// edit overlay — three rows pinned to the same amount, ordered by the second
-// key (name asc → User 1 before User 2 before User 3). A comparator that
-// returns non-zero for equal numeric keys never applies any secondary key.
 func TestTwoKeySortAppliesSecondaryKeyOnTies(t *testing.T) {
 	ds := &testDataset{}
 	for _, n := range []int{1, 2, 3} {
-		if err := ds.writeCell(context.Background(), CellWriteRequest{
-			RowID: fmt.Sprintf("ROW-%06d", n), Field: "amount", Value: "42.0",
-		}); err != nil {
+		if err := ds.writeCell(context.Background(), CellWriteRequest{RowID: fmt.Sprintf("ROW-%06d", n), Field: "amount", Value: "42.0"}); err != nil {
 			t.Fatalf("writeCell: %v", err)
 		}
 	}
-	page, err := ds.rows(context.Background(), RowsQuery{
-		StartRow: 0, EndRow: testRows,
-		Sort:    []SortModel{{Field: "amount", Dir: "asc"}, {Field: "name", Dir: "asc"}},
-		Columns: testColumns(),
-	})
+	page, err := ds.rows(context.Background(), RowsQuery{StartRow: 0, EndRow: testRows, Sort: []SortModel{{Field: "amount", Dir: "asc"}, {Field: "name", Dir: "asc"}}, Columns: testColumns()})
 	if err != nil {
 		t.Fatalf("rows: %v", err)
 	}
@@ -454,790 +295,363 @@ func TestTwoKeySortAppliesSecondaryKeyOnTies(t *testing.T) {
 	}
 	for _, id := range []string{"ROW-000001", "ROW-000002", "ROW-000003"} {
 		if _, ok := pos[id]; !ok {
-			t.Fatalf("row %s missing from the sorted page", id)
+			t.Fatalf("row %s missing", id)
 		}
 	}
 	if !(pos["ROW-000001"] < pos["ROW-000002"] && pos["ROW-000002"] < pos["ROW-000003"]) {
-		t.Fatalf("secondary sort key not applied on amount ties: pos(1)=%d pos(2)=%d pos(3)=%d",
-			pos["ROW-000001"], pos["ROW-000002"], pos["ROW-000003"])
+		t.Fatalf("secondary sort failed: %d %d %d", pos["ROW-000001"], pos["ROW-000002"], pos["ROW-000003"])
 	}
 }
 
-// TestRowsPageTooLarge pins the bridge limit: a single request can never ask
-// for the whole table, which is the integrity behind the e2e volume test.
 func TestRowsPageTooLarge(t *testing.T) {
-	app, _, _ := fullTestApp(t)
-	srv := httptest.NewServer(app.Router())
-	defer srv.Close()
-
-	resp, raw := postJSON(t, srv.URL+RowsURL, map[string]any{
-		"docId": "demo", "startRow": 0, "endRow": 100000, "columns": testColumns(),
-	})
-	if resp.StatusCode != http.StatusBadRequest {
-		t.Fatalf("status=%d body=%s, want 400", resp.StatusCode, raw)
-	}
-	if !strings.Contains(raw, "E_PAGE_TOO_LARGE") {
-		t.Fatalf("body=%s, want E_PAGE_TOO_LARGE", raw)
+	srv, _, _ := fullTestServer(t)
+	resp, raw := postJSON(t, srv.URL+RowsURL, map[string]any{"docId": "demo", "startRow": 0, "endRow": 100000, "columns": testColumns()})
+	if resp.StatusCode != http.StatusBadRequest || !strings.Contains(raw, "E_PAGE_TOO_LARGE") {
+		t.Fatalf("status=%d body=%s", resp.StatusCode, raw)
 	}
 }
 
 func TestRowsValidation(t *testing.T) {
-	app, _, _ := fullTestApp(t)
-	srv := httptest.NewServer(app.Router())
-	defer srv.Close()
-
-	cases := []struct {
+	srv, _, _ := fullTestServer(t)
+	for _, c := range []struct {
 		name string
 		body map[string]any
 	}{
 		{"inverted range", map[string]any{"startRow": 10, "endRow": 10, "columns": testColumns()}},
 		{"negative start", map[string]any{"startRow": -1, "endRow": 10, "columns": testColumns()}},
-		{"bad sort dir", map[string]any{
-			"startRow": 0, "endRow": 10,
-			"sort":    []map[string]any{{"field": "amount", "dir": "up"}},
-			"columns": testColumns()}},
-		{"empty sort field", map[string]any{
-			"startRow": 0, "endRow": 10,
-			"sort":    []map[string]any{{"field": "", "dir": "asc"}},
-			"columns": testColumns()}},
-	}
-	for _, c := range cases {
+		{"bad sort dir", map[string]any{"startRow": 0, "endRow": 10, "sort": []map[string]any{{"field": "amount", "dir": "up"}}, "columns": testColumns()}},
+		{"empty sort field", map[string]any{"startRow": 0, "endRow": 10, "sort": []map[string]any{{"field": "", "dir": "asc"}}, "columns": testColumns()}},
+	} {
 		c.body["docId"] = "demo"
-		resp, raw := postJSON(t, srv.URL+RowsURL, c.body)
-		if resp.StatusCode != http.StatusBadRequest {
-			t.Errorf("%s: status=%d body=%s, want 400", c.name, resp.StatusCode, raw)
+		if resp, raw := postJSON(t, srv.URL+RowsURL, c.body); resp.StatusCode != http.StatusBadRequest {
+			t.Errorf("%s: status=%d body=%s", c.name, resp.StatusCode, raw)
 		}
 	}
 }
 
-// --- envelope strictness ------------------------------------------------------
-
-// TestEnvelopeRejectsTrailingData pins the one-value envelope on every route:
-// a valid JSON object followed by a second object, or by stray non-whitespace,
-// is a 400 rather than a silently accepted body. Decoding once without an EOF
-// check accepted exactly this.
-//
-// Trailing whitespace is deliberately fine: `curl -d @body.json` sends a
-// newline and rejecting it would break real clients for no security gain, so
-// the newline case below asserts acceptance, not rejection.
 func TestEnvelopeRejectsTrailingData(t *testing.T) {
-	app, _, _ := fullTestApp(t)
-	srv := httptest.NewServer(app.Router())
-	defer srv.Close()
-
-	valid := map[string]any{
-		"rows":   map[string]any{"docId": "demo", "startRow": 0, "endRow": 5, "columns": testColumns()},
-		"cell":   map[string]any{"docId": "demo", "rowId": "ROW-000001", "field": "name", "value": "x"},
-		"export": map[string]any{"docId": "demo", "format": "csv", "columns": testColumns()},
-		"save":   map[string]any{"docId": "demo", "doc": map[string]any{"schemaVersion": SchemaVersion, "columns": testColumns()}},
+	srv, _, _ := fullTestServer(t)
+	valid := map[string]struct {
+		url  string
+		body any
+	}{
+		"rows":   {RowsURL, map[string]any{"docId": "demo", "startRow": 0, "endRow": 5, "columns": testColumns()}},
+		"cell":   {CellWriteURL, map[string]any{"docId": "demo", "rowId": "ROW-000001", "field": "name", "value": "x"}},
+		"export": {ExportURL, map[string]any{"docId": "demo", "format": "csv", "columns": testColumns()}},
+		"save":   {SaveURL, map[string]any{"docId": "demo", "doc": map[string]any{"schemaVersion": SchemaVersion, "columns": testColumns()}}},
 	}
-	route := map[string]string{
-		"rows":   RowsURL,
-		"cell":   CellWriteURL,
-		"export": ExportURL,
-		"save":   SaveURL,
-	}
-	for key, url := range route {
-		base, err := json.Marshal(valid[key])
-		if err != nil {
-			t.Fatalf("marshal %s body: %v", key, err)
-		}
-		for _, trailer := range []string{
-			`{"second":"object"}`,
-			"garbage",
-		} {
-			resp, raw := postRaw(t, srv.URL+url, string(base)+trailer)
-			if resp.StatusCode != http.StatusBadRequest {
-				t.Errorf("%s + trailing %q: status=%d body=%s, want 400", key, trailer, resp.StatusCode, raw)
-			}
-			if !strings.Contains(raw, "E_BAD_JSON") {
-				t.Errorf("%s + trailing %q: body=%s, want E_BAD_JSON", key, trailer, raw)
+	for key, v := range valid {
+		base, _ := json.Marshal(v.body)
+		for _, trailer := range []string{`{"second":"object"}`, "garbage"} {
+			if resp, raw := postRaw(t, srv.URL+v.url, string(base)+trailer); resp.StatusCode != http.StatusBadRequest || !strings.Contains(raw, "E_BAD_JSON") {
+				t.Errorf("%s+%q: status=%d body=%s", key, trailer, resp.StatusCode, raw)
 			}
 		}
-		// The bare value still passes — strictness must not reject the
-		// legitimate shape. Nor may a trailing newline or padding, which is
-		// what ordinary HTTP clients send.
 		for _, trailer := range []string{"", "\n", "   \n\t "} {
-			resp, raw := postRaw(t, srv.URL+url, string(base)+trailer)
-			if resp.StatusCode == http.StatusBadRequest && strings.Contains(raw, "E_BAD_JSON") {
-				t.Errorf("%s + whitespace %q: clean body rejected: %s", key, trailer, raw)
+			if resp, raw := postRaw(t, srv.URL+v.url, string(base)+trailer); resp.StatusCode == http.StatusBadRequest && strings.Contains(raw, "E_BAD_JSON") {
+				t.Errorf("%s+%q: rejected clean body: %s", key, trailer, raw)
 			}
 		}
 	}
 }
-
-// --- /cell: the write path ---------------------------------------------------
 
 func TestCellWriteRoundTripAndOverlay(t *testing.T) {
-	app, _, ds := fullTestApp(t)
-	srv := httptest.NewServer(app.Router())
-	defer srv.Close()
-
-	resp, raw := postJSON(t, srv.URL+CellWriteURL, map[string]any{
-		"docId": "demo", "rowId": "ROW-000007", "field": "name", "value": "Edited Name",
-	})
-	if resp.StatusCode != http.StatusOK {
+	srv, _, ds := fullTestServer(t)
+	if resp, raw := postJSON(t, srv.URL+CellWriteURL, map[string]any{"docId": "demo", "rowId": "ROW-000007", "field": "name", "value": "Edited Name"}); resp.StatusCode != http.StatusOK {
 		t.Fatalf("cell write status=%d body=%s", resp.StatusCode, raw)
 	}
-
-	// The next page read reflects the edit — the overlay is the source's
-	// job (host side), which is exactly what makes an edit survive reload.
-	page, err := ds.rows(context.Background(), RowsQuery{StartRow: 7, EndRow: 8, Columns: testColumns()})
-	if err != nil {
-		t.Fatalf("rows: %v", err)
-	}
-	if len(page.Rows) != 1 || page.Rows[0].Cells["name"] != "Edited Name" {
-		t.Fatalf("overlay missing: %+v", page.Rows)
+	if page, err := ds.rows(context.Background(), RowsQuery{StartRow: 7, EndRow: 8, Columns: testColumns()}); err != nil || len(page.Rows) != 1 || page.Rows[0].Cells["name"] != "Edited Name" {
+		t.Fatalf("overlay missing: %+v err=%v", page.Rows, err)
 	}
 }
 
 func TestCellWriteValidation(t *testing.T) {
-	app, _, _ := fullTestApp(t)
-	srv := httptest.NewServer(app.Router())
-	defer srv.Close()
-
-	for _, body := range []map[string]any{
-		{"rowId": "", "field": "name", "value": "x"},
-		{"rowId": "ROW-000001", "field": "", "value": "x"},
-	} {
-		resp, raw := postJSON(t, srv.URL+CellWriteURL, body)
-		if resp.StatusCode != http.StatusBadRequest {
-			t.Errorf("cell write %v: status=%d body=%s, want 400", body, resp.StatusCode, raw)
+	srv, _, _ := fullTestServer(t)
+	for _, body := range []map[string]any{{"rowId": "", "field": "name", "value": "x"}, {"rowId": "ROW-000001", "field": "", "value": "x"}} {
+		if resp, raw := postJSON(t, srv.URL+CellWriteURL, body); resp.StatusCode != http.StatusBadRequest {
+			t.Errorf("cell write %v: status=%d body=%s", body, resp.StatusCode, raw)
 		}
 	}
 }
 
-// --- /export: host-side CSV --------------------------------------------------
-
 func TestExportRunsHostSideWithSortedCSV(t *testing.T) {
 	var gotBytes []byte
 	var gotCount int
-	var handlerErr string
 	ds := &testDataset{}
-	app, _ := newTestApp(t,
-		WithDevGrantAll(),
-		WithRowsSource(ds.rows),
+	srv, _ := newTestServer(t, WithDevGrantAll(), WithRowsSource(ds.rows),
 		WithExportHandler(func(_ context.Context, req ExportRequest) (string, error) {
 			b, err := io.ReadAll(req.CSV)
 			if err != nil {
-				handlerErr = err.Error()
 				return "", err
 			}
 			gotBytes, gotCount = b, req.RowCount
 			return "/datagrid/exported/x", nil
-		}),
-	)
-	srv := httptest.NewServer(app.Router())
-	defer srv.Close()
-
+		}))
 	resp, raw := postJSON(t, srv.URL+ExportURL, map[string]any{
-		"docId": "demo", "format": "csv",
-		"sort":    []map[string]any{{"field": "amount", "dir": "asc"}},
-		"filter":  "User 7",
-		"columns": testColumns(),
+		"docId": "demo", "format": "csv", "sort": []map[string]any{{"field": "amount", "dir": "asc"}}, "filter": "User 7", "columns": testColumns(),
 	})
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("export status=%d body=%s", resp.StatusCode, raw)
-	}
-	if handlerErr != "" {
-		t.Fatalf("export handler failed to read the CSV stream: %s", handlerErr)
 	}
 	var out struct {
 		URL      string `json:"url"`
 		RowCount int    `json:"rowCount"`
 	}
-	if err := json.Unmarshal([]byte(raw), &out); err != nil {
-		t.Fatalf("decode export: %v", err)
+	if err := json.Unmarshal([]byte(raw), &out); err != nil || out.URL != "/datagrid/exported/x" {
+		t.Fatalf("decode export = %+v err=%v", out, err)
 	}
-	if out.URL != "/datagrid/exported/x" {
-		t.Fatalf("url=%q", out.URL)
-	}
-	// Expected match set computed straight from the name formula:
-	// "User 7" is a substring of User 7, User 70..79, User 700..799.
-	var wantIDs []string
-	wantAmountByID := map[string]string{}
+	wantAmt := map[string]string{}
 	for n := range testRows {
-		name := fmt.Sprintf("User %d", n)
-		if !strings.Contains(name, "User 7") {
-			continue
+		if strings.Contains(fmt.Sprintf("User %d", n), "User 7") {
+			t2 := (n * 7919) % 9973
+			wantAmt[fmt.Sprintf("ROW-%06d", n)] = fmt.Sprintf("%d.%d", t2/10, t2%10)
 		}
-		id := fmt.Sprintf("ROW-%06d", n)
-		t2 := (n * 7919) % 9973
-		wantIDs = append(wantIDs, id)
-		wantAmountByID[id] = fmt.Sprintf("%d.%d", t2/10, t2%10)
-	}
-	if out.RowCount != len(wantIDs) || gotCount != len(wantIDs) {
-		t.Fatalf("rowCount out=%d handler=%d, want %d", out.RowCount, gotCount, len(wantIDs))
 	}
 	lines := strings.Split(strings.TrimSpace(string(gotBytes)), "\n")
-	if len(lines) != len(wantIDs)+1 { // header + matches
-		t.Fatalf("csv lines=%d want %d\n%s", len(lines), len(wantIDs)+1, gotBytes)
+	if out.RowCount != len(wantAmt) || gotCount != len(wantAmt) || len(lines) != len(wantAmt)+1 || lines[0] != "ID,Name,Amount" {
+		t.Fatalf("export mismatch count=%d/%d lines=%d want=%d", out.RowCount, gotCount, len(lines), len(wantAmt))
 	}
-	if lines[0] != "ID,Name,Amount" {
-		t.Fatalf("csv header=%q", lines[0])
-	}
-	// Server-side sort held through the export scan: the whole CSV is in
-	// ascending numeric amount order (computed independently here).
 	prev := -1.0
 	for _, line := range lines[1:] {
 		parts := strings.Split(line, ",")
-		amt, ok := wantAmountByID[parts[0]]
+		amt, ok := wantAmt[parts[0]]
 		if !ok || parts[2] != amt {
-			t.Fatalf("csv row %q not in the expected match set", line)
+			t.Fatalf("unexpected csv row %q", line)
 		}
 		v, _ := strconv.ParseFloat(amt, 64)
 		if prev != -1.0 && v < prev {
-			t.Fatalf("csv not sorted ascending: %f after %f", v, prev)
+			t.Fatalf("csv not sorted: %f after %f", v, prev)
 		}
 		prev = v
 	}
-
-	// Unknown format is a 400, not a policy refusal.
-	resp, raw = postJSON(t, srv.URL+ExportURL, map[string]any{"format": "xlsx", "columns": testColumns()})
-	if resp.StatusCode != http.StatusBadRequest {
-		t.Fatalf("unknown format status=%d body=%s, want 400", resp.StatusCode, raw)
+	if resp, raw = postJSON(t, srv.URL+ExportURL, map[string]any{"format": "xlsx", "columns": testColumns()}); resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("unknown format status=%d body=%s", resp.StatusCode, raw)
 	}
 }
 
-// TestExportSanitizesFormulaCells pins the CSV formula-injection mitigation:
-// a cell (or header) starting with =, +, -, @, tab or CR is exported with a
-// leading quote so spreadsheet clients render it as text instead of
-// evaluating it. The reviewer demonstrated `=1+1` surviving to the file.
 func TestExportSanitizesFormulaCells(t *testing.T) {
 	var gotBytes []byte
 	ds := &testDataset{}
 	edits := map[string]string{
-		"=1+1":            "'=1+1",
-		"+SUM(A1:A9)":     "'+SUM(A1:A9)",
-		"-2+3":            "'-2+3",
-		"@cmd|' /C calc'": "'@cmd|' /C calc'",
-		"\ttab-leading":   "'\ttab-leading",
-		"\rCR-leading":    "'\rCR-leading",
-		"plain value":     "plain value",
-		"mid=equals":      "mid=equals",
+		"=1+1": "'=1+1", "+SUM(A1:A9)": "'+SUM(A1:A9)", "-2+3": "'-2+3", "@cmd|' /C calc'": "'@cmd|' /C calc'",
+		"\ttab-leading": "'\ttab-leading", "\rCR-leading": "'\rCR-leading", "plain value": "plain value", "mid=equals": "mid=equals",
 	}
-	app, _ := newTestApp(t,
-		WithDevGrantAll(),
-		WithRowsSource(ds.rows),
+	srv, _ := newTestServer(t, WithDevGrantAll(), WithRowsSource(ds.rows),
 		WithExportHandler(func(_ context.Context, req ExportRequest) (string, error) {
-			b, err := io.ReadAll(req.CSV)
-			if err != nil {
-				return "", err
-			}
-			gotBytes = b
-			return "/x", nil
-		}),
-	)
-	srv := httptest.NewServer(app.Router())
-	defer srv.Close()
-
-	// One edited cell per formula shape, plus a formula-shaped HEADER.
-	var wantIDs []string
-	wantVal := map[string]string{}
-	i := 0
+			var err error
+			gotBytes, err = io.ReadAll(req.CSV)
+			return "/x", err
+		}))
+	wantVal, i := map[string]string{}, 0
 	for payload := range edits {
 		id := fmt.Sprintf("ROW-%06d", i)
-		if err := ds.writeCell(context.Background(), CellWriteRequest{
-			RowID: id, Field: "name", Value: payload,
-		}); err != nil {
-			t.Fatalf("writeCell: %v", err)
-		}
-		wantIDs = append(wantIDs, id)
+		_ = ds.writeCell(context.Background(), CellWriteRequest{RowID: id, Field: "name", Value: payload})
 		wantVal[id] = payload
 		i++
 	}
-	resp, raw := postJSON(t, srv.URL+ExportURL, map[string]any{
-		"docId": "demo", "format": "csv",
-		"columns": []map[string]any{{"field": "id"}, {"field": "name", "header": "=HEADER"}},
-	})
-	if resp.StatusCode != http.StatusOK {
+	if resp, raw := postJSON(t, srv.URL+ExportURL, map[string]any{"docId": "demo", "format": "csv", "columns": []map[string]any{{"field": "id"}, {"field": "name", "header": "=HEADER"}}}); resp.StatusCode != http.StatusOK {
 		t.Fatalf("export status=%d body=%s", resp.StatusCode, raw)
 	}
-	// Parse the CSV back (rather than string-splitting) so csv quoting is
-	// unwrapped by the same rules that wrote it; then pin the sanitised
-	// value of every edited row and the untouched rest.
 	recs, err := csv.NewReader(bytes.NewReader(gotBytes)).ReadAll()
-	if err != nil {
-		t.Fatalf("parse exported csv: %v\n%s", err, gotBytes)
-	}
-	if len(recs) != 1+testRows {
-		t.Fatalf("csv records=%d want %d (header + every row)", len(recs), 1+testRows)
-	}
-	if recs[0][1] != "'=HEADER" {
-		t.Fatalf("header not sanitised: %v", recs[0])
+	if err != nil || len(recs) != 1+testRows || recs[0][1] != "'=HEADER" {
+		t.Fatalf("recs len=%d header=%v err=%v", len(recs), recs[0], err)
 	}
 	checked := 0
 	for _, rec := range recs[1:] {
-		wantPayload, edited := wantVal[rec[0]]
-		if !edited {
-			continue
-		}
-		checked++
-		if got := rec[1]; got != edits[wantPayload] {
-			t.Errorf("cell %q exported as %q, want %q", wantPayload, got, edits[wantPayload])
+		if wantPayload, ok := wantVal[rec[0]]; ok {
+			checked++
+			if rec[1] != edits[wantPayload] {
+				t.Errorf("cell %q exported as %q, want %q", wantPayload, rec[1], edits[wantPayload])
+			}
 		}
 	}
 	if checked != len(edits) {
-		t.Fatalf("checked %d edited rows, want all %d", checked, len(edits))
+		t.Fatalf("checked %d, want %d", checked, len(edits))
 	}
 }
 
-// TestExportSourceErrorFailsRequest pins the export error contract: a rows
-// source that fails MID-SCAN produces an error response and the export
-// handler is never called — never a stored, truncated CSV that reports
-// success.
 func TestExportSourceErrorFailsRequest(t *testing.T) {
 	handlerCalled := false
-	app, _ := newTestApp(t,
-		WithDevGrantAll(),
+	srv, _ := newTestServer(t, WithDevGrantAll(),
 		WithRowsSource(func(_ context.Context, q RowsQuery) (RowsPage, error) {
 			if q.StartRow > 0 {
 				return RowsPage{}, fmt.Errorf("disk on fire at row %d", q.StartRow)
 			}
-			// First chunk: one row and an UNKNOWN total (LastRow -1), so
-			// the scan must come back for a second chunk — which fails.
 			return RowsPage{Rows: []Row{{ID: "ROW-000000", Cells: map[string]string{"id": "ROW-000000"}}}, LastRow: -1}, nil
 		}),
-		WithExportHandler(func(_ context.Context, req ExportRequest) (string, error) {
-			handlerCalled = true
-			return "/x", nil
-		}),
-	)
-	srv := httptest.NewServer(app.Router())
-	defer srv.Close()
-
-	resp, raw := postJSON(t, srv.URL+ExportURL, map[string]any{
-		"docId": "demo", "format": "csv", "columns": testColumns(),
-	})
-	if resp.StatusCode != http.StatusInternalServerError {
-		t.Fatalf("export status=%d body=%s, want 500", resp.StatusCode, raw)
-	}
-	if !strings.Contains(raw, "E_EXPORT") || !strings.Contains(raw, "disk on fire") {
-		t.Fatalf("body=%s, want E_EXPORT naming the source error", raw)
-	}
-	if handlerCalled {
-		t.Fatal("export handler was called despite the mid-scan source error")
+		WithExportHandler(func(context.Context, ExportRequest) (string, error) { handlerCalled = true; return "/x", nil }))
+	resp, raw := postJSON(t, srv.URL+ExportURL, map[string]any{"docId": "demo", "format": "csv", "columns": testColumns()})
+	if resp.StatusCode != http.StatusInternalServerError || !strings.Contains(raw, "E_EXPORT") || !strings.Contains(raw, "disk on fire") || handlerCalled {
+		t.Fatalf("status=%d called=%v body=%s", resp.StatusCode, handlerCalled, raw)
 	}
 }
-
-// --- /save: view state -------------------------------------------------------
 
 func TestSaveRoundTripRestoresViewState(t *testing.T) {
-	app, p, _ := fullTestApp(t)
-	srv := httptest.NewServer(app.Router())
-	defer srv.Close()
-
-	doc := map[string]any{
-		"schemaVersion": SchemaVersion,
-		"columns":       testColumns(),
-		"sort":          []map[string]any{{"field": "amount", "dir": "desc"}},
-		"filter":        "User 1",
-		"pageSize":      50,
-	}
-	resp, raw := postJSON(t, srv.URL+SaveURL, map[string]any{
-		"docId": "demo", "doc": doc, "schemaVersion": SchemaVersion,
-	})
-	if resp.StatusCode != http.StatusOK {
+	srv, p, _ := fullTestServer(t)
+	doc := map[string]any{"schemaVersion": SchemaVersion, "columns": testColumns(), "sort": []map[string]any{{"field": "amount", "dir": "desc"}}, "filter": "User 1", "pageSize": 50}
+	if resp, raw := postJSON(t, srv.URL+SaveURL, map[string]any{"docId": "demo", "doc": doc, "schemaVersion": SchemaVersion}); resp.StatusCode != http.StatusOK {
 		t.Fatalf("save status=%d body=%s", resp.StatusCode, raw)
 	}
-	got, ok := p.LoadDoc(context.Background(), "demo")
-	if !ok || !strings.Contains(got, `"filter":"User 1"`) || !strings.Contains(got, `"pageSize":50`) {
+	if got, ok := p.LoadDoc(context.Background(), "demo"); !ok || !strings.Contains(got, `"filter":"User 1"`) || !strings.Contains(got, `"pageSize":50`) {
 		t.Fatalf("LoadDoc=%q", got)
 	}
-
-	// The demo page now mounts the SAVED view state, not the demo doc.
-	resp2, err := http.Get(srv.URL + DemoURL)
-	if err != nil {
-		t.Fatalf("GET demo: %v", err)
-	}
-	body, _ := io.ReadAll(resp2.Body)
-	resp2.Body.Close()
-	if !strings.Contains(string(body), `User 1`) {
-		t.Fatal("demo page does not carry the saved view state")
+	if _, body := getURL(t, srv.URL+DemoURL); !strings.Contains(body, "User 1") {
+		t.Fatal("demo page missing saved view state")
 	}
 }
 
-// TestSaveNormalizesDocBeforePersist pins the save path to the same bounds
-// /rows enforces: an over-large pageSize is clamped (and the CLAMPED value is
-// what gets persisted), and out-of-bound sort/filter docs are rejected — a
-// doc /rows would refuse must not be saveable only to explode on the next
-// load when the frame asks for a block the bridge rejects.
 func TestSaveNormalizesDocBeforePersist(t *testing.T) {
-	app, p, _ := fullTestApp(t)
-	srv := httptest.NewServer(app.Router())
-	defer srv.Close()
-
-	resp, raw := postJSON(t, srv.URL+SaveURL, map[string]any{
-		"docId": "demo",
-		"doc": map[string]any{
-			"schemaVersion": SchemaVersion,
-			"columns":       testColumns(),
-			"pageSize":      100000,
-		},
-		"schemaVersion": SchemaVersion,
-	})
-	if resp.StatusCode != http.StatusOK {
+	srv, p, _ := fullTestServer(t)
+	if resp, raw := postJSON(t, srv.URL+SaveURL, map[string]any{
+		"docId": "demo", "doc": map[string]any{"schemaVersion": SchemaVersion, "columns": testColumns(), "pageSize": 100000}, "schemaVersion": SchemaVersion,
+	}); resp.StatusCode != http.StatusOK {
 		t.Fatalf("save status=%d body=%s", resp.StatusCode, raw)
 	}
-	got, ok := p.LoadDoc(context.Background(), "demo")
-	if !ok {
-		t.Fatal("LoadDoc: nothing saved")
+	if got, ok := p.LoadDoc(context.Background(), "demo"); !ok || !strings.Contains(got, `"pageSize":100`) || strings.Contains(got, "100000") {
+		t.Fatalf("LoadDoc not normalized: %q", got)
 	}
-	if !strings.Contains(got, `"pageSize":100`) {
-		t.Fatalf("persisted doc not normalised (pageSize should clamp to 100): %s", got)
-	}
-	if strings.Contains(got, "100000") {
-		t.Fatalf("persisted doc carries the unnormalised request value: %s", got)
-	}
-
-	// Out-of-bound docs are rejected outright.
 	tooManySorts := make([]map[string]any, maxSortKeys+1)
 	for i := range tooManySorts {
 		tooManySorts[i] = map[string]any{"field": "amount", "dir": "asc"}
 	}
 	for name, doc := range map[string]map[string]any{
-		"too many sort keys": {
-			"schemaVersion": SchemaVersion, "columns": testColumns(),
-			"sort": tooManySorts,
-		},
-		"filter too long": {
-			"schemaVersion": SchemaVersion, "columns": testColumns(),
-			"filter": strings.Repeat("x", maxFilterLen+1),
-		},
-		"bad sort dir": {
-			"schemaVersion": SchemaVersion, "columns": testColumns(),
-			"sort": []map[string]any{{"field": "amount", "dir": "up"}},
-		},
+		"too many sort keys": {"schemaVersion": SchemaVersion, "columns": testColumns(), "sort": tooManySorts},
+		"filter too long":    {"schemaVersion": SchemaVersion, "columns": testColumns(), "filter": strings.Repeat("x", maxFilterLen+1)},
+		"bad sort dir":       {"schemaVersion": SchemaVersion, "columns": testColumns(), "sort": []map[string]any{{"field": "amount", "dir": "up"}}},
 	} {
-		resp, raw := postJSON(t, srv.URL+SaveURL, map[string]any{
-			"docId": "demo", "doc": doc, "schemaVersion": SchemaVersion,
-		})
-		if resp.StatusCode != http.StatusBadRequest {
-			t.Errorf("%s: status=%d body=%s, want 400", name, resp.StatusCode, raw)
-		}
-		if !strings.Contains(raw, "E_BAD_DOC") {
-			t.Errorf("%s: body=%s, want E_BAD_DOC", name, raw)
+		if resp, raw := postJSON(t, srv.URL+SaveURL, map[string]any{"docId": "demo", "doc": doc, "schemaVersion": SchemaVersion}); resp.StatusCode != http.StatusBadRequest || !strings.Contains(raw, "E_BAD_DOC") {
+			t.Errorf("%s: status=%d body=%s", name, resp.StatusCode, raw)
 		}
 	}
 }
 
-// --- capability gates --------------------------------------------------------
-
-// TestCapabilityGate proves the auth.HasScope reuse: a token-authenticated
-// request whose scopes do not grant the capability is denied, while
-// WithDevGrantAll short-circuits the gate.
 func TestCapabilityGate(t *testing.T) {
-	enforcing := New(WithRowsSource((&testDataset{}).rows))
-	granted := New(WithDevGrantAll(), WithRowsSource((&testDataset{}).rows))
-
+	enforcing, granted := New(WithRowsSource((&testDataset{}).rows)), New(WithDevGrantAll(), WithRowsSource((&testDataset{}).rows))
 	deniedCtx := auth.WithTokenScopes(context.Background(), []string{"posts:read"})
-
 	for _, cap := range []string{"data:read", CapDataWrite, CapDataExport} {
-		deniedReq := httptest.NewRequest(http.MethodPost, RowsURL, nil).WithContext(deniedCtx)
-		if enforcing.allow(deniedReq, cap) {
-			t.Errorf("enforcing plugin should DENY a non-granting token for %s", cap)
-		}
-		if !granted.allow(deniedReq, cap) {
-			t.Errorf("WithDevGrantAll should ALLOW %s regardless of token scopes", cap)
+		req := httptest.NewRequest(http.MethodPost, RowsURL, nil).WithContext(deniedCtx)
+		if enforcing.allow(req, cap) || !granted.allow(req, cap) {
+			t.Errorf("gate mismatch for %s", cap)
 		}
 	}
 }
 
-// TestRoutesDeniedWithoutCapability proves the gate is wired into every route:
-// a token whose scopes lack the capability gets 403 + E_CAPABILITY_DENIED.
 func TestRoutesDeniedWithoutCapability(t *testing.T) {
 	ds := &testDataset{}
-	app, _ := newTestApp(t,
-		WithRowsSource(ds.rows),
-		WithCellWriteHandler(ds.writeCell),
-		WithExportHandler(func(_ context.Context, req ExportRequest) (string, error) {
-			return "/x", nil
-		}),
-	)
-	srv := httptest.NewServer(app.Router())
-	defer srv.Close()
-
+	srv, _ := newTestServer(t, WithRowsSource(ds.rows), WithCellWriteHandler(ds.writeCell),
+		WithExportHandler(func(context.Context, ExportRequest) (string, error) { return "/x", nil }))
 	deniedCtx := auth.WithTokenScopes(context.Background(), []string{"posts:read"})
-	post := func(url string, body string) *http.Response {
-		req := httptest.NewRequest(http.MethodPost, url, strings.NewReader(body)).WithContext(deniedCtx)
-		req.Header.Set("Content-Type", "application/json")
-		rec := httptest.NewRecorder()
-		srv.Config.Handler.ServeHTTP(rec, req) //nolint — direct handler use keeps ctx scopes
-		resp := rec.Result()
-		defer resp.Body.Close()
-		return resp
-	}
 	for _, url := range []string{RowsURL, CellWriteURL, ExportURL, SaveURL} {
-		resp := post(url, `{"startRow":0,"endRow":10}`)
-		var body struct {
-			Error      string `json:"error"`
-			Capability string `json:"capability"`
-		}
-		_ = json.NewDecoder(resp.Body).Decode(&body)
-		if resp.StatusCode != http.StatusForbidden || body.Error != "E_CAPABILITY_DENIED" {
-			t.Errorf("%s: status=%d error=%q capability=%q, want 403 E_CAPABILITY_DENIED", url, resp.StatusCode, body.Error, body.Capability)
+		resp, raw := postCtx(srv.Config.Handler, url, `{"startRow":0,"endRow":10}`, deniedCtx)
+		if resp.StatusCode != http.StatusForbidden || !strings.Contains(raw, "E_CAPABILITY_DENIED") {
+			t.Errorf("%s: status=%d body=%s", url, resp.StatusCode, raw)
 		}
 	}
 }
 
-// TestCapabilityGateRealRequests drives the gated routes with REAL requests:
-// a denied token gets 403 on all four routes (including /save — the
-// unauthorized-default-save hole), and an anonymous caller (Allow's documented
-// pass-for-anonymous semantics, bounded by the plugin grant) reaches the wired
-// handlers. The nil-handler panic behind /cell shipped precisely because no
-// test ever posted to it.
 func TestCapabilityGateRealRequests(t *testing.T) {
 	ds := &testDataset{}
-	cellCalls := 0
-	saveCalls := 0
-	exportCalls := 0
-	app, _ := newTestApp(t,
-		WithRowsSource(ds.rows),
-		WithCellWriteHandler(func(_ context.Context, req CellWriteRequest) error {
-			cellCalls++
-			return nil
-		}),
-		WithSaveHandler(func(_ context.Context, req SaveRequest) error {
-			saveCalls++
-			return nil
-		}),
-		WithExportHandler(func(_ context.Context, req ExportRequest) (string, error) {
-			exportCalls++
-			return "/x", nil
-		}),
-	)
-	srv := httptest.NewServer(app.Router())
-	defer srv.Close()
-
-	rowsBody := `{"docId":"demo","startRow":0,"endRow":5,"columns":[]}`
-	cellBody := `{"docId":"demo","rowId":"ROW-000001","field":"name","value":"x"}`
-	exportBody := `{"docId":"demo","format":"csv","columns":[]}`
-	saveBody := `{"docId":"demo","doc":{"schemaVersion":"` + SchemaVersion + `"},"schemaVersion":"` + SchemaVersion + `"}`
-
-	deniedCtx := auth.WithTokenScopes(context.Background(), []string{"posts:read"})
-	post := func(url, body string, ctx context.Context) (*http.Response, string) {
-		req := httptest.NewRequest(http.MethodPost, url, strings.NewReader(body)).WithContext(ctx)
-		req.Header.Set("Content-Type", "application/json")
-		rec := httptest.NewRecorder()
-		srv.Config.Handler.ServeHTTP(rec, req) //nolint — direct handler use keeps ctx scopes
-		resp := rec.Result()
-		raw, _ := io.ReadAll(resp.Body)
-		resp.Body.Close()
-		return resp, string(raw)
+	var cellCalls, saveCalls, exportCalls int
+	srv, _ := newTestServer(t, WithRowsSource(ds.rows),
+		WithCellWriteHandler(func(context.Context, CellWriteRequest) error { cellCalls++; return nil }),
+		WithSaveHandler(func(context.Context, SaveRequest) error { saveCalls++; return nil }),
+		WithExportHandler(func(context.Context, ExportRequest) (string, error) { exportCalls++; return "/x", nil }))
+	bodies := map[string]string{
+		RowsURL:      `{"docId":"demo","startRow":0,"endRow":5,"columns":[]}`,
+		CellWriteURL: `{"docId":"demo","rowId":"ROW-000001","field":"name","value":"x"}`,
+		ExportURL:    `{"docId":"demo","format":"csv","columns":[]}`,
+		SaveURL:      `{"docId":"demo","doc":{"schemaVersion":"` + SchemaVersion + `"},"schemaVersion":"` + SchemaVersion + `"}`,
 	}
-
-	for url, body := range map[string]string{
-		RowsURL:      rowsBody,
-		CellWriteURL: cellBody,
-		ExportURL:    exportBody,
-		SaveURL:      saveBody,
-	} {
-		resp, raw := post(url, body, deniedCtx)
-		if resp.StatusCode != http.StatusForbidden || !strings.Contains(raw, "E_CAPABILITY_DENIED") {
-			t.Errorf("denied token POST %s: status=%d body=%s, want 403 E_CAPABILITY_DENIED", url, resp.StatusCode, raw)
+	deniedCtx := auth.WithTokenScopes(context.Background(), []string{"posts:read"})
+	for url, body := range bodies {
+		if resp, raw := postCtx(srv.Config.Handler, url, body, deniedCtx); resp.StatusCode != http.StatusForbidden || !strings.Contains(raw, "E_CAPABILITY_DENIED") {
+			t.Errorf("denied %s: status=%d body=%s", url, resp.StatusCode, raw)
 		}
 	}
 	if cellCalls+saveCalls+exportCalls != 0 {
-		t.Fatalf("denied token reached a handler: cell=%d save=%d export=%d", cellCalls, saveCalls, exportCalls)
+		t.Fatalf("denied token reached handler: %d/%d/%d", cellCalls, saveCalls, exportCalls)
 	}
-
-	// Anonymous callers pass the caller-authority side (no token) and are
-	// bounded by the plugin grant — data:read/write/export are all granted
-	// here because the handlers are wired.
-	for url, body := range map[string]string{
-		RowsURL:      rowsBody,
-		CellWriteURL: cellBody,
-		ExportURL:    exportBody,
-		SaveURL:      saveBody,
-	} {
-		resp, raw := post(url, body, context.Background())
-		if resp.StatusCode != http.StatusOK {
-			t.Errorf("anonymous POST %s: status=%d body=%s, want 200", url, resp.StatusCode, raw)
+	for url, body := range bodies {
+		if resp, raw := postCtx(srv.Config.Handler, url, body, context.Background()); resp.StatusCode != http.StatusOK {
+			t.Errorf("anon %s: status=%d body=%s", url, resp.StatusCode, raw)
 		}
 	}
 	if cellCalls != 1 || saveCalls != 1 || exportCalls != 1 {
-		t.Fatalf("anonymous calls: cell=%d save=%d export=%d, want 1 each", cellCalls, saveCalls, exportCalls)
+		t.Fatalf("anon calls = %d/%d/%d", cellCalls, saveCalls, exportCalls)
 	}
 }
 
-// TestWildcardGrantsReachWiredHandlers pins the wildcard path end to end: a
-// grant set using the scope grammar's wildcards ("data:*", "*:*") passes the
-// gate exactly as the matcher promises — but only because construction
-// required the handlers (see TestNewPanicsOnWildcardGrantWithoutHandler). A
-// wildcard grant with its handlers wired routes to them like the literal
-// capability does.
 func TestWildcardGrantsReachWiredHandlers(t *testing.T) {
 	ds := &testDataset{}
-	for _, caps := range [][]string{
-		{"data:*", "theme:read"},
-		{"*:*"},
-		{"*:write"},
-	} {
-		cellCalls := 0
-		exportCalls := 0
-		app, _ := newTestApp(t,
-			WithCapabilities(caps...),
-			WithRowsSource(ds.rows),
-			WithCellWriteHandler(func(_ context.Context, req CellWriteRequest) error {
-				cellCalls++
-				return nil
-			}),
-			WithExportHandler(func(_ context.Context, req ExportRequest) (string, error) {
-				exportCalls++
-				return "/x", nil
-			}),
-		)
-		srv := httptest.NewServer(app.Router())
-		resp, raw := postJSON(t, srv.URL+CellWriteURL, map[string]any{
-			"docId": "demo", "rowId": "ROW-000001", "field": "name", "value": "x",
-		})
-		if resp.StatusCode != http.StatusOK {
-			t.Errorf("caps=%v POST /cell: status=%d body=%s, want 200", caps, resp.StatusCode, raw)
+	for _, caps := range [][]string{{"data:*", "theme:read"}, {"*:*"}, {"*:write"}} {
+		var cellCalls, exportCalls int
+		srv, _ := newTestServer(t, WithCapabilities(caps...), WithRowsSource(ds.rows),
+			WithCellWriteHandler(func(context.Context, CellWriteRequest) error { cellCalls++; return nil }),
+			WithExportHandler(func(context.Context, ExportRequest) (string, error) { exportCalls++; return "/x", nil }))
+		if resp, raw := postJSON(t, srv.URL+CellWriteURL, map[string]any{"docId": "demo", "rowId": "ROW-000001", "field": "name", "value": "x"}); resp.StatusCode != http.StatusOK {
+			t.Errorf("caps=%v /cell: status=%d body=%s", caps, resp.StatusCode, raw)
 		}
-		resp, raw = postJSON(t, srv.URL+ExportURL, map[string]any{
-			"docId": "demo", "format": "csv", "columns": []map[string]any{{"field": "name"}},
-		})
-		if resp.StatusCode != http.StatusOK {
-			t.Errorf("caps=%v POST /export: status=%d body=%s, want 200", caps, resp.StatusCode, raw)
+		if resp, raw := postJSON(t, srv.URL+ExportURL, map[string]any{"docId": "demo", "format": "csv", "columns": []map[string]any{{"field": "name"}}}); resp.StatusCode != http.StatusOK {
+			t.Errorf("caps=%v /export: status=%d body=%s", caps, resp.StatusCode, raw)
 		}
-		srv.Close()
 		if cellCalls != 1 || exportCalls != 1 {
-			t.Errorf("caps=%v: handlers not reached (cell=%d export=%d)", caps, cellCalls, exportCalls)
+			t.Errorf("caps=%v: cell=%d export=%d", caps, cellCalls, exportCalls)
 		}
 	}
 }
 
-// TestRoutesFailClosedWithoutHandlers pins the WithDevGrantAll contract: the
-// bypass skips the gate (its job) but must never reach a nil handler — every
-// write route returns a clear error instead of panicking. A panic in an HTTP
-// handler is a denial of service on the host process.
 func TestRoutesFailClosedWithoutHandlers(t *testing.T) {
-	app, _ := newTestApp(t,
-		WithDevGrantAll(),
-		WithRowsSource((&testDataset{}).rows),
-		// No WithCellWriteHandler / WithExportHandler / WithSaveHandler.
-	)
-	srv := httptest.NewServer(app.Router())
-	defer srv.Close()
-
+	srv, _ := newTestServer(t, WithDevGrantAll(), WithRowsSource((&testDataset{}).rows))
 	for url, body := range map[string]string{
 		CellWriteURL: `{"docId":"demo","rowId":"ROW-000001","field":"name","value":"x"}`,
 		ExportURL:    `{"docId":"demo","format":"csv","columns":[]}`,
 		SaveURL:      `{"docId":"demo","doc":{"schemaVersion":"` + SchemaVersion + `"},"schemaVersion":"` + SchemaVersion + `"}`,
 	} {
-		resp, raw := postJSON(t, srv.URL+url, json.RawMessage(body))
-		if resp.StatusCode != http.StatusInternalServerError {
-			t.Errorf("POST %s without handler: status=%d body=%s, want 500 (fail closed, no panic)", url, resp.StatusCode, raw)
-		}
-		if !strings.Contains(raw, "E_") {
-			t.Errorf("POST %s without handler: body=%s, want a stable error code", url, raw)
+		if resp, raw := postJSON(t, srv.URL+url, json.RawMessage(body)); resp.StatusCode != http.StatusInternalServerError || !strings.Contains(raw, "E_") {
+			t.Errorf("POST %s without handler: status=%d body=%s", url, resp.StatusCode, raw)
 		}
 	}
-	// /rows needs no optional wiring and still works.
-	resp, raw := postJSON(t, srv.URL+RowsURL, map[string]any{
-		"docId": "demo", "startRow": 0, "endRow": 5, "columns": testColumns(),
-	})
-	if resp.StatusCode != http.StatusOK {
-		t.Errorf("POST /rows without optional handlers: status=%d body=%s, want 200", resp.StatusCode, raw)
+	if resp, raw := postJSON(t, srv.URL+RowsURL, map[string]any{"docId": "demo", "startRow": 0, "endRow": 5, "columns": testColumns()}); resp.StatusCode != http.StatusOK {
+		t.Errorf("POST /rows: status=%d body=%s", resp.StatusCode, raw)
 	}
 }
-
-// --- optional capabilities + construction guards -----------------------------
 
 func TestOptionalCapabilitiesGrantedByHandlers(t *testing.T) {
 	ds := &testDataset{}
 	plain := New(WithRowsSource(ds.rows))
-	full := New(
-		WithRowsSource(ds.rows),
-		WithCellWriteHandler(ds.writeCell),
-		WithExportHandler(func(_ context.Context, req ExportRequest) (string, error) { return "/x", nil }),
-	)
-	if got := plain.Capabilities(); len(got) != 2 {
-		t.Fatalf("plain caps = %v, want exactly data:read+theme:read", got)
+	full := New(WithRowsSource(ds.rows), WithCellWriteHandler(ds.writeCell), WithExportHandler(func(context.Context, ExportRequest) (string, error) { return "/x", nil }))
+	if len(plain.Capabilities()) != 2 {
+		t.Fatalf("plain caps = %v", plain.Capabilities())
 	}
-	got := full.Capabilities()
 	for _, want := range []string{"data:read", "theme:read", CapDataWrite, CapDataExport} {
-		if !containsCap(got, want) {
-			t.Errorf("full caps %v missing %s", got, want)
+		if !slices.Contains(full.Capabilities(), want) {
+			t.Errorf("full caps missing %s", want)
 		}
 	}
-	// The manifest mirrors the granted set (the broker registers it).
-	m := full.Manifest().Capabilities
-	if !containsCap(m, CapDataExport) {
-		t.Errorf("manifest capabilities %v missing data:export", m)
+	if !slices.Contains(full.Manifest().Capabilities, CapDataExport) {
+		t.Errorf("manifest missing data:export")
 	}
 }
 
 func TestNewPanicsOnMissingSourceOrHandlerlessCapability(t *testing.T) {
-	cases := []struct {
+	rs := WithRowsSource((&testDataset{}).rows)
+	for _, c := range []struct {
 		name string
 		opts []Option
 		want string
 	}{
 		{"no rows source", nil, "no rows source"},
-		{
-			"write without handler",
-			[]Option{
-				WithRowsSource((&testDataset{}).rows),
-				WithCapabilities("data:read", "theme:read", CapDataWrite),
-			},
-			"data:write granted but no cell write handler",
-		},
-		{
-			"export without handler",
-			[]Option{
-				WithRowsSource((&testDataset{}).rows),
-				WithCapabilities("data:read", "theme:read", CapDataExport),
-			},
-			"data:export granted but no export handler",
-		},
-		// The wildcard cases: pluginhost.Allow matches grants with the
-		// scope grammar, so "data:*" / "*:*" / "*:write" all imply
-		// data:write at request time. Construction must agree, or these
-		// compile, run, and nil-panic behind /cell.
-		{
-			"resource wildcard write without handler",
-			[]Option{
-				WithRowsSource((&testDataset{}).rows),
-				WithCapabilities("data:*"),
-			},
-			"data:write granted but no cell write handler",
-		},
-		{
-			"grant-all without handlers",
-			[]Option{
-				WithRowsSource((&testDataset{}).rows),
-				WithCapabilities("*:*"),
-			},
-			"data:write granted but no cell write handler",
-		},
-		{
-			"verb wildcard write without handler",
-			[]Option{
-				WithRowsSource((&testDataset{}).rows),
-				WithCapabilities("*:write"),
-			},
-			"data:write granted but no cell write handler",
-		},
-		{
-			"verb wildcard export without handler",
-			[]Option{
-				WithRowsSource((&testDataset{}).rows),
-				WithCapabilities("*:export"),
-			},
-			"data:export granted but no export handler",
-		},
-	}
-	for _, c := range cases {
+		{"write without handler", []Option{rs, WithCapabilities("data:read", "theme:read", CapDataWrite)}, "data:write granted but no cell write handler"},
+		{"export without handler", []Option{rs, WithCapabilities("data:read", "theme:read", CapDataExport)}, "data:export granted but no export handler"},
+		{"resource wildcard write without handler", []Option{rs, WithCapabilities("data:*")}, "data:write granted but no cell write handler"},
+		{"grant-all without handlers", []Option{rs, WithCapabilities("*:*")}, "data:write granted but no cell write handler"},
+		{"verb wildcard write without handler", []Option{rs, WithCapabilities("*:write")}, "data:write granted but no cell write handler"},
+		{"verb wildcard export without handler", []Option{rs, WithCapabilities("*:export")}, "data:export granted but no export handler"},
+	} {
 		func() {
 			defer func() {
-				r := recover()
-				if r == nil {
-					t.Errorf("%s: expected panic", c.name)
-					return
-				}
-				if msg := fmt.Sprint(r); !strings.Contains(msg, c.want) {
-					t.Errorf("%s: panic=%q, want substring %q", c.name, msg, c.want)
+				if r := recover(); r == nil || !strings.Contains(fmt.Sprint(r), c.want) {
+					t.Errorf("%s: panic=%v want %q", c.name, r, c.want)
 				}
 			}()
 			_ = New(c.opts...)
@@ -1247,44 +661,24 @@ func TestNewPanicsOnMissingSourceOrHandlerlessCapability(t *testing.T) {
 
 func TestConfigScriptPublishesOptionalCaps(t *testing.T) {
 	ds := &testDataset{}
-	plain := New(WithRowsSource(ds.rows))
-	full := New(WithRowsSource(ds.rows), WithCellWriteHandler(ds.writeCell),
-		WithExportHandler(func(_ context.Context, req ExportRequest) (string, error) { return "/x", nil }))
-	if s := string(plain.configScriptBytes()); !strings.Contains(s, `"writeEnabled":false`) {
-		t.Errorf("plain config script = %s", s)
+	exp := WithExportHandler(func(context.Context, ExportRequest) (string, error) { return "/x", nil })
+	if s := string(New(WithRowsSource(ds.rows)).configScriptBytes()); !strings.Contains(s, `"writeEnabled":false`) {
+		t.Errorf("plain config = %s", s)
 	}
-	if s := string(full.configScriptBytes()); !strings.Contains(s, `"writeEnabled":true`) || !strings.Contains(s, `"exportEnabled":true`) {
-		t.Errorf("full config script = %s", s)
-	}
-	// A wildcard grant with handlers wired advertises them too — the frame
-	// learns the same set the gate will enforce.
-	wild := New(WithRowsSource(ds.rows), WithCapabilities("data:*"),
-		WithCellWriteHandler(ds.writeCell),
-		WithExportHandler(func(_ context.Context, req ExportRequest) (string, error) { return "/x", nil }))
-	if s := string(wild.configScriptBytes()); !strings.Contains(s, `"writeEnabled":true`) || !strings.Contains(s, `"exportEnabled":true`) {
-		t.Errorf("wildcard config script = %s", s)
+	for _, opts := range [][]Option{
+		{WithRowsSource(ds.rows), WithCellWriteHandler(ds.writeCell), exp},
+		{WithRowsSource(ds.rows), WithCapabilities("data:*"), WithCellWriteHandler(ds.writeCell), exp},
+	} {
+		if s := string(New(opts...).configScriptBytes()); !strings.Contains(s, `"writeEnabled":true`) || !strings.Contains(s, `"exportEnabled":true`) {
+			t.Errorf("config = %s", s)
+		}
 	}
 }
 
-// TestManifestInvariants pins the platform contract the registry tests also
-// enforce from plugins.json: opaque sandbox, no allow-same-origin, schema.
 func TestManifestInvariants(t *testing.T) {
-	app, p, _ := fullTestApp(t)
-	_ = app
+	_, p, _ := fullTestServer(t)
 	m := p.Manifest()
-	if m.Isolation != pluginhost.IsolationSandboxOpaque {
-		t.Fatalf("isolation=%q", m.Isolation)
-	}
-	if got := m.SandboxString(); got != "allow-scripts" {
-		t.Fatalf("sandbox=%q, want allow-scripts only", got)
-	}
-	if m.Schema != SchemaVersion {
-		t.Fatalf("schema=%q", m.Schema)
-	}
-	if m.Entry != GridHTMLURL {
-		t.Fatalf("entry=%q", m.Entry)
-	}
-	if err := m.Validate(); err != nil {
-		t.Fatalf("Validate: %v", err)
+	if m.Isolation != pluginhost.IsolationSandboxOpaque || m.SandboxString() != "allow-scripts" || m.Schema != SchemaVersion || m.Entry != GridHTMLURL || m.Validate() != nil {
+		t.Fatalf("manifest = %+v err=%v", m, m.Validate())
 	}
 }

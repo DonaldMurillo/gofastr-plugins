@@ -15,15 +15,8 @@ import (
 	"github.com/DonaldMurillo/gofastr/framework/ui"
 )
 
-// demoBuilderHeight is the iframe height the design page mounts at: tall
-// enough that the builder's palette + list + property panel are all visible,
-// so the page resolves without dead space.
 const demoBuilderHeight = "620px"
 
-// schemeFromCookie reads the persisted color scheme (set by the demo toggle).
-// Defaults to "dark" — the gofastr showcase pages are dark, amber-accented,
-// and this demo matches them; the toggle can force light. Same cookie and
-// default as richtext/datagrid's demos, so the pages open in the same scheme.
 func schemeFromCookie(r *http.Request) string {
 	if c, err := r.Cookie("fui-color-scheme"); err == nil && c.Value == "light" {
 		return "light"
@@ -31,14 +24,6 @@ func schemeFromCookie(r *http.Request) string {
 	return "dark"
 }
 
-// demoTheme mirrors the palette of the framework's own showcase site
-// (gofastr/examples/site — the "v2" design), identical to richtext/datagrid's
-// demo theme so every demo page reads as one product: a warm near-black
-// surface ladder with a single amber accent, expressed in oklch. The amber
-// accent carries into both schemes; the full warm-dark ladder is the
-// DarkColors override, which the page shows by default. Token-driven, so the
-// whole shell, the bridged builder AND the live form's component CSS pick
-// these up with no per-element styling.
 func demoTheme() style.Theme {
 	t := style.DefaultTheme()
 	t.Colors.Primary = style.Color{Name: "primary", Value: "oklch(0.82 0.155 78)"}
@@ -73,10 +58,6 @@ func demoTheme() style.Theme {
 	return t
 }
 
-// defaultDemoDoc is the schema the design page starts from before anything
-// has been saved: a small investor-contact canvas that already exercises five
-// of the seven field types and a few rules, so the page demonstrates the
-// builder instead of opening on an empty list.
 var defaultDemoDoc = Doc{
 	Version: SchemaVersion,
 	Fields: []Field{
@@ -94,22 +75,6 @@ var defaultDemoDoc = Doc{
 	},
 }
 
-// --- the design page ---------------------------------------------------------
-
-// designPage is the self-contained HTML document served at DemoURL. It runs
-// with NO UIHost: the theme tokens are inlined in <style>, the mount marker
-// holds the builder iframe, and both host scripts are included directly — the
-// generic platform broker (pluginhost.js) first, then this plugin's adapter.
-// The inline <script> (toggle + live save-verdict readout) is acceptable ON
-// THIS DEMO PAGE ONLY — the broker/adapter and the frame stay CSP-clean and
-// same-origin-script only, the same allowance the richtext/datagrid demos
-// make.
-//
-// The %s slots are: color scheme, theme tokens CSS, mount marker HTML,
-// plugin version, platform broker script URL, adapter script URL. The shell
-// CSS and the readout script are spliced in AFTER formatting
-// ({{SHELL_CSS}} / {{READOUT_JS}}) because both contain literal "%" that
-// Sprintf must never see as format verbs.
 const designPage = `<!doctype html>
 <html lang="en" data-color-scheme="%s">
 <head>
@@ -217,12 +182,6 @@ const designPage = `<!doctype html>
 </body>
 </html>`
 
-// designReadoutJS is the design page's inline script: the theme toggle
-// (persisted to the same cookie richtext/datagrid use) and the live
-// save-verdict readout. The readout polls the adapter's mirror on the IFRAME
-// ELEMENT — the opaque frame is unreadable from the host page, so that mirror
-// (the server's own {ok, code, fields, rules} verdict) is the only live
-// channel. Spliced in post-Sprintf because it contains literal "%".
 const designReadoutJS = `(function () {
   var html = document.documentElement;
   var btn = document.getElementById('fui-scheme-toggle');
@@ -253,9 +212,6 @@ const designReadoutJS = `(function () {
   setInterval(tick, 250);
 })();`
 
-// renderDemo builds the self-contained design page. The mount's initial doc
-// is the last-saved schema when one exists (LoadDoc), else the default demo
-// canvas.
 func (p *Plugin) renderDemo(r *http.Request) render.HTML {
 	tokens := demoTheme().CSSCustomProperties()
 	docJSON, ok := p.LoadDoc(r.Context(), defaultDocID)
@@ -265,8 +221,6 @@ func (p *Plugin) renderDemo(r *http.Request) render.HTML {
 		}
 	}
 	mount := Mount(MountConfig{DocID: defaultDocID, Doc: docJSON, MinHeight: demoBuilderHeight})
-	// Script order is load-bearing: the platform broker first (defines
-	// __gofastrPluginHost), then the adapter (registers with it).
 	page := fmt.Sprintf(designPage,
 		schemeFromCookie(r),
 		tokens,
@@ -282,10 +236,6 @@ func (p *Plugin) renderDemo(r *http.Request) render.HTML {
 	return render.HTML(page)
 }
 
-// initialSchemaCounts / initialSchemaRules seed the proof strip with the
-// SERVER's own view of the mounted schema, so the numbers are populated on
-// first paint — before any autosave has crossed the bridge. They switch to
-// the live mirror after the first save verdict.
 func initialSchemaCounts(docJSON string) string {
 	var d Doc
 	if err := json.Unmarshal([]byte(docJSON), &d); err != nil {
@@ -302,22 +252,11 @@ func initialSchemaRules(docJSON string) string {
 	return strconv.Itoa(d.RuleCount())
 }
 
-// --- the live-form proof route ------------------------------------------------
-
-// liveVerdict is what the banner states: the server's answer to the last
-// submit, with the HTTP status in plain sight — that number IS the proof.
 type liveVerdict struct {
 	Kind   string // "fresh" | "rejected" | "accepted"
 	Status int    // 0 for fresh
 }
 
-// handleLive implements GET/POST LiveURL: the closing half of the loop. GET
-// renders the SAVED schema as a real GoFastr form through ui.Form — no
-// builder, no frame, just the framework's own components. POST validates the
-// submission in Go (ValidateValues) and answers: a violation is re-rendered
-// with field errors under a 422 banner; a clean submit shows the accepted
-// values under a 200 banner. There is no client-side enforcement anywhere on
-// this page — that is the point.
 func (p *Plugin) handleLive(w http.ResponseWriter, r *http.Request) {
 	doc, err := p.loadLiveDoc()
 	if err != nil {
@@ -353,10 +292,6 @@ func (p *Plugin) handleLive(w http.ResponseWriter, r *http.Request) {
 	render.RespondHTML(w, p.renderLive(r, doc, values, errs, verdict, accepted))
 }
 
-// loadLiveDoc returns the schema the live form renders: the last-saved doc,
-// else a CLONE of the demo canvas (cloned so normalisation can never mutate
-// the plugin's default). A saved doc is re-validated defensively; it passed
-// /save, so a failure here means the store was tampered with.
 func (p *Plugin) loadLiveDoc() (Doc, error) {
 	docJSON, ok := p.LoadDoc(nil, defaultDocID)
 	if !ok {
@@ -387,9 +322,6 @@ func cloneDoc(d Doc) Doc {
 	return out
 }
 
-// livePage: %s slots are color scheme, theme tokens CSS, verdict banner HTML,
-// main body HTML (the form card or the accepted-values card), plugin version.
-// {{FORM_CSS}} / {{SHELL_CSS}} / {{READOUT_JS}} splice post-Sprintf.
 const livePage = `<!doctype html>
 <html lang="en" data-color-scheme="%s">
 <head>
@@ -431,8 +363,6 @@ const livePage = `<!doctype html>
 </body>
 </html>`
 
-// liveToggleJS is the live page's only script: the shared theme toggle. The
-// form itself needs nothing — it is server-rendered and server-validated.
 const liveToggleJS = `(function () {
   var btn = document.getElementById('fui-scheme-toggle');
   if (!btn) return;
@@ -444,8 +374,6 @@ const liveToggleJS = `(function () {
   });
 })();`
 
-// renderLive assembles the live page around either the re-rendered form
-// (fresh/rejected) or the accepted-values view.
 func (p *Plugin) renderLive(r *http.Request, doc Doc, values url.Values, errs ui.FieldErrors, verdict liveVerdict, accepted bool) render.HTML {
 	var body strings.Builder
 	body.WriteString(liveBanner(doc, verdict))
@@ -477,8 +405,6 @@ func (p *Plugin) renderLive(r *http.Request, doc Doc, values url.Values, errs ui
 	return render.HTML(page)
 }
 
-// liveBanner is the verdict strip: the schema's shape plus, after a submit,
-// the server's answer with its HTTP status in plain sight.
 func liveBanner(doc Doc, verdict liveVerdict) string {
 	shape := fmt.Sprintf("%d fields · %d rules — none enforced in this browser",
 		len(doc.Fields), doc.RuleCount())
@@ -501,8 +427,6 @@ func liveBanner(doc Doc, verdict liveVerdict) string {
 	}
 }
 
-// liveAcceptedCard renders the accepted values as a definition list — the
-// receipt the server hands back. All doc data crosses render.Escape.
 func liveAcceptedCard(doc Doc, values url.Values) string {
 	var b strings.Builder
 	b.WriteString(`<section class="editor-card" aria-label="Accepted submission">
@@ -533,13 +457,6 @@ func liveAcceptedCard(doc Doc, values url.Values) string {
 	return b.String()
 }
 
-// liveFormCSS returns the component CSS for every ui.* component the rendered
-// form actually used. These demo pages run with NO UIHost, so the registry's
-// runtime auto-load (which needs the gofastr client runtime) never fires —
-// the same reason richtext/ssr ships ReadCSS. Instead of a hand-maintained
-// list, the form's own data-cui-comp markers are scanned and each registered
-// stylesheet is inlined under the demo theme — the set can never drift from
-// what the form renders.
 func liveFormCSS(formHTML string) string {
 	if formHTML == "" {
 		return ""
@@ -555,104 +472,82 @@ func liveFormCSS(formHTML string) string {
 	return b.String()
 }
 
-// demoShellCSS is the page chrome, kept class-for-class with the
-// richtext/datagrid demo shells so every demo page reads as the same
-// product, plus this plugin's verdict strip and live-form extras.
-// Token-driven throughout — the theme toggle restyles everything, and the
-// bridged tokens re-theme the builder inside the frame.
-const demoShellCSS = `
-* { box-sizing: border-box; }
-:root { --demo-measure: 66rem; --demo-gutter: clamp(20px, 5vw, 32px); }
-body { margin: 0; font-family: var(--font-body, 'Inter', system-ui, sans-serif); background: var(--color-background, #F9FAFB); color: var(--color-text, #18181B); line-height: 1.6; -webkit-font-smoothing: antialiased; text-rendering: optimizeLegibility; }
-header { position: sticky; top: 0; z-index: 60; display: flex; align-items: center; justify-content: space-between; gap: var(--spacing-md, 8px); padding-block: clamp(12px, 3vw, 18px); padding-inline: max(var(--demo-gutter), calc((100% - var(--demo-measure)) / 2)); border-bottom: 1px solid var(--color-border, #E4E4E7); background: color-mix(in srgb, var(--color-background, #F9FAFB) 85%, transparent); backdrop-filter: blur(8px); }
-.brand { display: flex; align-items: center; gap: var(--spacing-md, 8px); min-width: 0; }
-.brand-mark { width: 24px; height: 24px; flex: none; border-radius: var(--radii-md, 8px); background: linear-gradient(135deg, var(--color-primary, #e0a040), color-mix(in srgb, var(--color-primary, #e0a040) 45%, var(--color-text))); box-shadow: 0 2px 8px color-mix(in srgb, var(--color-primary, #e0a040) 45%, transparent); }
-header h1 { font-size: var(--text-sm, .875rem); margin: 0; font-weight: 650; letter-spacing: -0.01em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.brand-dim { color: var(--color-text-subtle, #71717A); font-weight: 500; }
-nav { display: flex; align-items: center; gap: var(--spacing-sm, 4px); flex: none; }
-.navlink { font-size: var(--text-sm, .875rem); text-decoration: none; color: var(--color-text-muted, #52525B); padding: 6px 12px; border-radius: var(--radii-full, 9999px); line-height: 1.2; }
-.navlink:hover { color: var(--color-text, #18181B); background: var(--color-surface-soft, #F4F4F5); }
-.navlink.is-active { color: var(--color-text, #18181B); background: var(--color-surface-soft, #F4F4F5); font-weight: 600; }
-.navlink-proof { color: var(--color-primary, #e0a040); font-weight: 600; }
-.navlink-proof:hover { color: color-mix(in oklab, var(--color-primary, #e0a040) 70%, var(--color-text, #18181B) 30%); background: color-mix(in srgb, var(--color-primary, #e0a040) 10%, transparent); }
-main { width: 100%; max-width: var(--demo-measure); margin: 0 auto; padding: clamp(32px, 5vw, 56px) var(--demo-gutter) var(--spacing-md, 8px); }
-.hero { margin: 0 0 clamp(28px, 4vw, 44px); }
-.hero-compact { margin: 0 0 clamp(20px, 3vw, 32px); }
-.hero h2 { font-size: clamp(2rem, 4vw, 2.75rem); line-height: 1.1; margin: 0 0 var(--spacing-lg, 16px); letter-spacing: -0.02em; font-weight: 700; max-width: 24ch; }
-.hero-compact h2 { font-size: clamp(1.6rem, 3vw, 2.2rem); }
-.lead { color: var(--color-text-muted, #52525B); font-size: var(--text-lg, 1.125rem); max-width: 60ch; line-height: 1.7; margin: 0 0 var(--spacing-lg, 16px); }
-.badges { display: flex; flex-wrap: wrap; gap: var(--spacing-md, 8px); margin: 0; }
-.badge { font-size: var(--text-xs, .75rem); font-family: var(--font-mono, monospace); color: var(--color-text-muted, #52525B); border: 1px solid var(--color-border, #E4E4E7); border-radius: var(--radii-full, 9999px); padding: 4px 12px; background: var(--color-surface, #fff); }
-.badge-primary { color: var(--color-primary-fg, #fff); background: var(--color-primary, #e0a040); border-color: transparent; }
-.editor-card { border: 1px solid var(--color-border, #E4E4E7); border-radius: var(--radii-lg, 12px); overflow: hidden; background: var(--color-surface, #fff); box-shadow: var(--shadow-md, 0 4px 6px -1px rgba(0,0,0,.10), 0 2px 4px -1px rgba(0,0,0,.06)); }
-.editor-card iframe { display: block; }
-.editor-chrome { display: flex; align-items: center; gap: 7px; padding: var(--spacing-md, 8px) var(--spacing-lg, 16px); border-bottom: 1px solid var(--color-border, #E4E4E7); background: var(--color-surface-soft, #F4F4F5); }
-.dot { width: 10px; height: 10px; border-radius: 50%; opacity: .9; }
-.dot-r { background: #ff5f57; } .dot-y { background: #febc2e; } .dot-g { background: #28c840; }
-.editor-title { margin-left: var(--spacing-md, 8px); font-size: var(--text-xs, .75rem); font-family: var(--font-mono, monospace); color: var(--color-text-muted, #52525B); }
-.editor-mode { margin-left: auto; font-size: var(--text-xs, .75rem); color: var(--color-text-subtle, #71717A); border: 1px solid var(--color-border, #E4E4E7); border-radius: var(--radii-full, 9999px); padding: 2px 10px; }
-/* Proof strip: the server's last verdict, live. The numbers are the point
-   of the plugin, so they get display type — the amber tint keys the panel
-   to the accent without shouting. */
-.proof { margin: var(--spacing-lg, 16px) 0 0; border: 1px solid var(--color-border, #E4E4E7); border-radius: var(--radii-lg, 12px); background: color-mix(in srgb, var(--color-primary, #e0a040) 4%, var(--color-surface, #fff)); padding: var(--spacing-lg, 16px) var(--spacing-xl, 24px); }
-.proof-title { margin: 0 0 var(--spacing-md, 8px); font-size: var(--text-xs, .75rem); font-weight: 600; letter-spacing: .08em; text-transform: uppercase; color: var(--color-text-subtle, #71717A); display: flex; align-items: center; gap: var(--spacing-md, 8px); }
-.proof-dot { width: 8px; height: 8px; flex: none; border-radius: 50%; background: var(--color-success, #166534); animation: proof-pulse 2.4s ease-in-out infinite; }
-@keyframes proof-pulse { 0%, 100% { opacity: 1; } 50% { opacity: .35; } }
-@media (prefers-reduced-motion: reduce) { .proof-dot { animation: none; } }
-.proof-grid { display: grid; grid-template-columns: 1.2fr 1fr 1.2fr; gap: var(--spacing-md, 8px) var(--spacing-xl, 24px); }
-.proof-number { margin: 0; font-size: clamp(1.25rem, 2vw, 1.6rem); font-weight: 700; letter-spacing: -0.02em; line-height: 1.1; font-variant-numeric: tabular-nums; color: var(--color-text, #18181B); }
-.proof-stat-lead .proof-number { font-size: clamp(1.75rem, 3.5vw, 2.5rem); }
-.proof-label { margin: 4px 0 0; font-size: var(--text-xs, .75rem); color: var(--color-text-subtle, #71717A); line-height: 1.5; }
-.proof-verdict.is-ok { color: var(--color-success, #166534); }
-.proof-verdict.is-bad { color: var(--color-danger, #b91c1c); }
-.proof-note { margin: var(--spacing-md, 8px) 2px 0; font-size: var(--text-xs, .75rem); color: var(--color-text-subtle, #71717A); }
-.under-editor { display: flex; align-items: center; justify-content: space-between; gap: var(--spacing-lg, 16px); flex-wrap: wrap; margin: var(--spacing-lg, 16px) 2px clamp(28px, 4vw, 40px); }
-.under-editor p { margin: 0; }
-.hints.hints-touch { display: none; }
-@media (pointer: coarse) { .hints.hints-fine { display: none; } .hints.hints-touch { display: flex; } }
-.hints { display: flex; flex-wrap: wrap; gap: var(--spacing-lg, 16px); color: var(--color-text-muted, #52525B); font-size: var(--text-xs, .75rem); }
-.hint { display: inline-flex; align-items: center; gap: 5px; }
-kbd { font-family: var(--font-mono, monospace); font-size: var(--text-xs, .75rem); border: 1px solid var(--color-border, #E4E4E7); border-bottom-width: 2px; border-radius: var(--radii-sm, 4px); padding: 1px 6px; background: var(--color-surface, #fff); color: var(--color-text, #18181B); }
-.fui-btn { font: inherit; font-size: var(--text-sm, .875rem); font-weight: 500; padding: 8px 16px; border: 1px solid var(--color-border, #E4E4E7); border-radius: var(--radii-md, 8px); background: var(--color-surface, #fff); color: var(--color-text, #18181B); cursor: pointer; line-height: 1.2; text-decoration: none; display: inline-flex; align-items: center; transition: background 150ms ease, border-color 150ms ease; }
-.fui-btn:hover { background: var(--color-surface-soft, #F4F4F5); border-color: var(--color-border-strong, #A1A1AA); }
-.fui-btn-primary { background: var(--color-primary, #e0a040); color: var(--color-primary-fg, #fff); border-color: transparent; font-weight: 600; }
-.fui-btn-primary:hover { background: color-mix(in srgb, var(--color-primary, #e0a040) 92%, var(--color-text, #18181B)); border-color: transparent; }
-.save-status { font-size: var(--text-sm, .875rem); color: var(--color-text-muted, #52525B); }
-.grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: var(--spacing-lg, 16px); margin: var(--spacing-sm, 4px) 0 clamp(32px, 5vw, 48px); }
-.card { border: 1px solid var(--color-border, #E4E4E7); border-radius: var(--radii-lg, 12px); padding: var(--spacing-xl, 24px); background: var(--color-surface, #fff); box-shadow: var(--shadow-sm, 0 1px 2px 0 rgba(0,0,0,.05)); }
-.card h3 { margin: 0 0 var(--spacing-md, 8px); font-size: var(--text-base, 1rem); font-weight: 650; }
-.card p { margin: 0; font-size: var(--text-sm, .875rem); color: var(--color-text-muted, #52525B); line-height: 1.6; }
-.card a { color: var(--color-primary, #e0a040); }
-code { font-family: var(--font-mono, monospace); font-size: .92em; background: var(--color-surface-soft, #F4F4F5); padding: 1px .35em; border-radius: var(--radii-sm, 4px); }
-footer { border-top: 1px solid var(--color-border, #E4E4E7); margin-top: var(--spacing-md, 8px); }
-footer p { max-width: var(--demo-measure); margin: 0 auto; padding: var(--spacing-xl, 24px) var(--demo-gutter); font-size: var(--text-xs, .75rem); color: var(--color-text-subtle, #71717A); }
-footer a { color: var(--color-text-muted, #52525B); }
-/* Verdict strip (live page): the server's answer, with the status code in
-   display type — that number is the proof. */
-.verdict { border: 1px solid var(--color-border, #E4E4E7); border-radius: var(--radii-lg, 12px); padding: var(--spacing-lg, 16px) var(--spacing-xl, 24px); margin: 0 0 var(--spacing-lg, 16px); display: flex; flex-direction: column; gap: 4px; }
-.verdict-title { margin: 0; font-size: clamp(1.1rem, 2vw, 1.35rem); font-weight: 700; letter-spacing: -0.01em; font-variant-numeric: tabular-nums; }
-.verdict-text { margin: 0; font-size: var(--text-sm, .875rem); color: var(--color-text-muted, #52525B); line-height: 1.6; max-width: 70ch; }
-.verdict-fresh { background: color-mix(in srgb, var(--color-primary, #e0a040) 4%, var(--color-surface, #fff)); }
-.verdict-rejected { background: color-mix(in srgb, var(--color-danger, #b91c1c) 7%, var(--color-surface, #fff)); border-color: color-mix(in srgb, var(--color-danger, #b91c1c) 35%, var(--color-border, #E4E4E7)); }
-.verdict-rejected .verdict-title { color: var(--color-danger, #b91c1c); }
-.verdict-accepted { background: color-mix(in srgb, var(--color-success, #166534) 7%, var(--color-surface, #fff)); border-color: color-mix(in srgb, var(--color-success, #166534) 35%, var(--color-border, #E4E4E7)); }
-.verdict-accepted .verdict-title { color: var(--color-success, #166534); }
-/* Live form + accepted receipt: the ui.* component CSS arrives in its own
-   splice after this sheet; this is just the card padding around it. */
-.live-form { padding: clamp(16px, 3vw, 32px); display: flex; flex-direction: column; gap: var(--spacing-lg, 16px); }
-.live-form form { margin: 0; }
-.live-accepted { margin: 0; padding: clamp(16px, 3vw, 32px); display: grid; grid-template-columns: minmax(8rem, 14rem) 1fr; gap: var(--spacing-sm, 4px) var(--spacing-lg, 16px); }
-.live-accepted dt { font-size: var(--text-sm, .875rem); font-weight: 600; color: var(--color-text-muted, #52525B); }
-.live-accepted dd { margin: 0; font-size: var(--text-sm, .875rem); color: var(--color-text, #18181B); overflow-wrap: anywhere; }
-.live-again { margin: 0; padding: 0 clamp(16px, 3vw, 32px) clamp(16px, 3vw, 24px); }
-@media (max-width: 720px) { .proof-grid { grid-template-columns: 1fr; gap: var(--spacing-md, 8px); } .live-accepted { grid-template-columns: 1fr; } }
-@media (max-width: 560px) {
-  header { flex-wrap: wrap; }
-  .navlink { padding: 6px 10px; }
-  .under-editor { justify-content: center; }
-  /* Keep the builder usable on a phone: shorter frame, the page still
-     resolves with the proof strip and cards stacked below. !important is
-     required — the broker pins the iframe height with an inline style. */
-  .editor-card iframe { height: 520px !important; }
-}
-`
+const demoShellCSS = `*{box-sizing:border-box;}
+:root{--demo-measure:66rem;--demo-gutter:clamp(20px,5vw,32px);}
+body{margin:0;font-family:var(--font-body,'Inter',system-ui,sans-serif);background:var(--color-background,#F9FAFB);color:var(--color-text,#18181B);line-height:1.6;-webkit-font-smoothing:antialiased;text-rendering:optimizeLegibility;}
+header{position:sticky;top:0;z-index:60;display:flex;align-items:center;justify-content:space-between;gap:var(--spacing-md,8px);padding-block:clamp(12px,3vw,18px);padding-inline:max(var(--demo-gutter),calc((100% - var(--demo-measure)) / 2));border-bottom:1px solid var(--color-border,#E4E4E7);background:color-mix(in srgb,var(--color-background,#F9FAFB) 85%,transparent);backdrop-filter:blur(8px);}
+.brand{display:flex;align-items:center;gap:var(--spacing-md,8px);min-width:0;}
+.brand-mark{width:24px;height:24px;flex:none;border-radius:var(--radii-md,8px);background:linear-gradient(135deg,var(--color-primary,#e0a040),color-mix(in srgb,var(--color-primary,#e0a040) 45%,var(--color-text)));box-shadow:0 2px 8px color-mix(in srgb,var(--color-primary,#e0a040) 45%,transparent);}
+header h1{font-size:var(--text-sm,.875rem);margin:0;font-weight:650;letter-spacing:-0.01em;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
+.brand-dim{color:var(--color-text-subtle,#71717A);font-weight:500;}
+nav{display:flex;align-items:center;gap:var(--spacing-sm,4px);flex:none;}
+.navlink{font-size:var(--text-sm,.875rem);text-decoration:none;color:var(--color-text-muted,#52525B);padding:6px 12px;border-radius:var(--radii-full,9999px);line-height:1.2;}
+.navlink:hover{color:var(--color-text,#18181B);background:var(--color-surface-soft,#F4F4F5);}
+.navlink.is-active{color:var(--color-text,#18181B);background:var(--color-surface-soft,#F4F4F5);font-weight:600;}
+.navlink-proof{color:var(--color-primary,#e0a040);font-weight:600;}
+.navlink-proof:hover{color:color-mix(in oklab,var(--color-primary,#e0a040) 70%,var(--color-text,#18181B) 30%);background:color-mix(in srgb,var(--color-primary,#e0a040) 10%,transparent);}
+main{width:100%;max-width:var(--demo-measure);margin:0 auto;padding:clamp(32px,5vw,56px) var(--demo-gutter) var(--spacing-md,8px);}
+.hero{margin:0 0 clamp(28px,4vw,44px);}
+.hero-compact{margin:0 0 clamp(20px,3vw,32px);}
+.hero h2{font-size:clamp(2rem,4vw,2.75rem);line-height:1.1;margin:0 0 var(--spacing-lg,16px);letter-spacing:-0.02em;font-weight:700;max-width:24ch;}
+.hero-compact h2{font-size:clamp(1.6rem,3vw,2.2rem);}
+.lead{color:var(--color-text-muted,#52525B);font-size:var(--text-lg,1.125rem);max-width:60ch;line-height:1.7;margin:0 0 var(--spacing-lg,16px);}
+.badges{display:flex;flex-wrap:wrap;gap:var(--spacing-md,8px);margin:0;}
+.badge{font-size:var(--text-xs,.75rem);font-family:var(--font-mono,monospace);color:var(--color-text-muted,#52525B);border:1px solid var(--color-border,#E4E4E7);border-radius:var(--radii-full,9999px);padding:4px 12px;background:var(--color-surface,#fff);}
+.badge-primary{color:var(--color-primary-fg,#fff);background:var(--color-primary,#e0a040);border-color:transparent;}
+.editor-card{border:1px solid var(--color-border,#E4E4E7);border-radius:var(--radii-lg,12px);overflow:hidden;background:var(--color-surface,#fff);box-shadow:var(--shadow-md,0 4px 6px -1px rgba(0,0,0,.10),0 2px 4px -1px rgba(0,0,0,.06));}
+.editor-card iframe{display:block;}
+.editor-chrome{display:flex;align-items:center;gap:7px;padding:var(--spacing-md,8px) var(--spacing-lg,16px);border-bottom:1px solid var(--color-border,#E4E4E7);background:var(--color-surface-soft,#F4F4F5);}
+.dot{width:10px;height:10px;border-radius:50%;opacity:.9;}
+.dot-r{background:#ff5f57;}.dot-y{background:#febc2e;}.dot-g{background:#28c840;}
+.editor-title{margin-left:var(--spacing-md,8px);font-size:var(--text-xs,.75rem);font-family:var(--font-mono,monospace);color:var(--color-text-muted,#52525B);}
+.editor-mode{margin-left:auto;font-size:var(--text-xs,.75rem);color:var(--color-text-subtle,#71717A);border:1px solid var(--color-border,#E4E4E7);border-radius:var(--radii-full,9999px);padding:2px 10px;}
+.proof{margin:var(--spacing-lg,16px) 0 0;border:1px solid var(--color-border,#E4E4E7);border-radius:var(--radii-lg,12px);background:color-mix(in srgb,var(--color-primary,#e0a040) 4%,var(--color-surface,#fff));padding:var(--spacing-lg,16px) var(--spacing-xl,24px);}
+.proof-title{margin:0 0 var(--spacing-md,8px);font-size:var(--text-xs,.75rem);font-weight:600;letter-spacing:.08em;text-transform:uppercase;color:var(--color-text-subtle,#71717A);display:flex;align-items:center;gap:var(--spacing-md,8px);}
+.proof-dot{width:8px;height:8px;flex:none;border-radius:50%;background:var(--color-success,#166534);animation:proof-pulse 2.4s ease-in-out infinite;}
+@keyframes proof-pulse{0%,100%{opacity:1;}50%{opacity:.35;}}
+@media (prefers-reduced-motion:reduce){.proof-dot{animation:none;}}
+.proof-grid{display:grid;grid-template-columns:1.2fr 1fr 1.2fr;gap:var(--spacing-md,8px) var(--spacing-xl,24px);}
+.proof-number{margin:0;font-size:clamp(1.25rem,2vw,1.6rem);font-weight:700;letter-spacing:-0.02em;line-height:1.1;font-variant-numeric:tabular-nums;color:var(--color-text,#18181B);}
+.proof-stat-lead .proof-number{font-size:clamp(1.75rem,3.5vw,2.5rem);}
+.proof-label{margin:4px 0 0;font-size:var(--text-xs,.75rem);color:var(--color-text-subtle,#71717A);line-height:1.5;}
+.proof-verdict.is-ok{color:var(--color-success,#166534);}
+.proof-verdict.is-bad{color:var(--color-danger,#b91c1c);}
+.proof-note{margin:var(--spacing-md,8px) 2px 0;font-size:var(--text-xs,.75rem);color:var(--color-text-subtle,#71717A);}
+.under-editor{display:flex;align-items:center;justify-content:space-between;gap:var(--spacing-lg,16px);flex-wrap:wrap;margin:var(--spacing-lg,16px) 2px clamp(28px,4vw,40px);}
+.under-editor p{margin:0;}
+.hints.hints-touch{display:none;}
+@media (pointer:coarse){.hints.hints-fine{display:none;}.hints.hints-touch{display:flex;}}
+.hints{display:flex;flex-wrap:wrap;gap:var(--spacing-lg,16px);color:var(--color-text-muted,#52525B);font-size:var(--text-xs,.75rem);}
+.hint{display:inline-flex;align-items:center;gap:5px;}
+kbd{font-family:var(--font-mono,monospace);font-size:var(--text-xs,.75rem);border:1px solid var(--color-border,#E4E4E7);border-bottom-width:2px;border-radius:var(--radii-sm,4px);padding:1px 6px;background:var(--color-surface,#fff);color:var(--color-text,#18181B);}
+.fui-btn{font:inherit;font-size:var(--text-sm,.875rem);font-weight:500;padding:8px 16px;border:1px solid var(--color-border,#E4E4E7);border-radius:var(--radii-md,8px);background:var(--color-surface,#fff);color:var(--color-text,#18181B);cursor:pointer;line-height:1.2;text-decoration:none;display:inline-flex;align-items:center;transition:background 150ms ease,border-color 150ms ease;}
+.fui-btn:hover{background:var(--color-surface-soft,#F4F4F5);border-color:var(--color-border-strong,#A1A1AA);}
+.fui-btn-primary{background:var(--color-primary,#e0a040);color:var(--color-primary-fg,#fff);border-color:transparent;font-weight:600;}
+.fui-btn-primary:hover{background:color-mix(in srgb,var(--color-primary,#e0a040) 92%,var(--color-text,#18181B));border-color:transparent;}
+.save-status{font-size:var(--text-sm,.875rem);color:var(--color-text-muted,#52525B);}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:var(--spacing-lg,16px);margin:var(--spacing-sm,4px) 0 clamp(32px,5vw,48px);}
+.card{border:1px solid var(--color-border,#E4E4E7);border-radius:var(--radii-lg,12px);padding:var(--spacing-xl,24px);background:var(--color-surface,#fff);box-shadow:var(--shadow-sm,0 1px 2px 0 rgba(0,0,0,.05));}
+.card h3{margin:0 0 var(--spacing-md,8px);font-size:var(--text-base,1rem);font-weight:650;}
+.card p{margin:0;font-size:var(--text-sm,.875rem);color:var(--color-text-muted,#52525B);line-height:1.6;}
+.card a{color:var(--color-primary,#e0a040);}
+code{font-family:var(--font-mono,monospace);font-size:.92em;background:var(--color-surface-soft,#F4F4F5);padding:1px .35em;border-radius:var(--radii-sm,4px);}
+footer{border-top:1px solid var(--color-border,#E4E4E7);margin-top:var(--spacing-md,8px);}
+footer p{max-width:var(--demo-measure);margin:0 auto;padding:var(--spacing-xl,24px) var(--demo-gutter);font-size:var(--text-xs,.75rem);color:var(--color-text-subtle,#71717A);}
+footer a{color:var(--color-text-muted,#52525B);}
+.verdict{border:1px solid var(--color-border,#E4E4E7);border-radius:var(--radii-lg,12px);padding:var(--spacing-lg,16px) var(--spacing-xl,24px);margin:0 0 var(--spacing-lg,16px);display:flex;flex-direction:column;gap:4px;}
+.verdict-title{margin:0;font-size:clamp(1.1rem,2vw,1.35rem);font-weight:700;letter-spacing:-0.01em;font-variant-numeric:tabular-nums;}
+.verdict-text{margin:0;font-size:var(--text-sm,.875rem);color:var(--color-text-muted,#52525B);line-height:1.6;max-width:70ch;}
+.verdict-fresh{background:color-mix(in srgb,var(--color-primary,#e0a040) 4%,var(--color-surface,#fff));}
+.verdict-rejected{background:color-mix(in srgb,var(--color-danger,#b91c1c) 7%,var(--color-surface,#fff));border-color:color-mix(in srgb,var(--color-danger,#b91c1c) 35%,var(--color-border,#E4E4E7));}
+.verdict-rejected .verdict-title{color:var(--color-danger,#b91c1c);}
+.verdict-accepted{background:color-mix(in srgb,var(--color-success,#166534) 7%,var(--color-surface,#fff));border-color:color-mix(in srgb,var(--color-success,#166534) 35%,var(--color-border,#E4E4E7));}
+.verdict-accepted .verdict-title{color:var(--color-success,#166534);}
+.live-form{padding:clamp(16px,3vw,32px);display:flex;flex-direction:column;gap:var(--spacing-lg,16px);}
+.live-form form{margin:0;}
+.live-accepted{margin:0;padding:clamp(16px,3vw,32px);display:grid;grid-template-columns:minmax(8rem,14rem) 1fr;gap:var(--spacing-sm,4px) var(--spacing-lg,16px);}
+.live-accepted dt{font-size:var(--text-sm,.875rem);font-weight:600;color:var(--color-text-muted,#52525B);}
+.live-accepted dd{margin:0;font-size:var(--text-sm,.875rem);color:var(--color-text,#18181B);overflow-wrap:anywhere;}
+.live-again{margin:0;padding:0 clamp(16px,3vw,32px) clamp(16px,3vw,24px);}
+@media (max-width:720px){.proof-grid{grid-template-columns:1fr;gap:var(--spacing-md,8px);}.live-accepted{grid-template-columns:1fr;}}
+@media (max-width:560px){header{flex-wrap:wrap;}.navlink{padding:6px 10px;}.under-editor{justify-content:center;}.editor-card iframe{height:520px !important;}}`

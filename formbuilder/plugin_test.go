@@ -3,6 +3,7 @@ package formbuilder
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -15,11 +16,6 @@ import (
 	"github.com/DonaldMurillo/gofastr/framework"
 )
 
-// --- test fixtures ----------------------------------------------------------
-
-// sevenTypeDoc is a schema using every field type and most rules. It is the
-// round-trip workhorse: what a save must accept, a reload must return, and
-// the live form must render.
 func sevenTypeDoc() Doc {
 	return Doc{
 		Version: SchemaVersion,
@@ -36,20 +32,14 @@ func sevenTypeDoc() Doc {
 	}
 }
 
-// validValues satisfies every rule in sevenTypeDoc.
 func validValues() url.Values {
 	return url.Values{
-		"full_name": {"Ada Lovelace"},
-		"email":     {"ada@example.com"},
-		"seats":     {"5"},
-		"notes":     {""},
-		"plan":      {"starter"},
-		"terms":     {"on"},
-		"start":     {"2026-09-01"},
+		"full_name": {"Ada Lovelace"}, "email": {"ada@example.com"}, "seats": {"5"},
+		"notes": {""}, "plan": {"starter"}, "terms": {"on"}, "start": {"2026-09-01"},
 	}
 }
 
-func newTestApp(t *testing.T, opts ...Option) (*framework.App, *Plugin) {
+func newTestServer(t *testing.T, opts ...Option) (*httptest.Server, *Plugin) {
 	t.Helper()
 	p := New(opts...)
 	app := framework.NewApp(framework.WithConfig(framework.AppConfig{Name: "formbuilder-test"}))
@@ -57,35 +47,20 @@ func newTestApp(t *testing.T, opts ...Option) (*framework.App, *Plugin) {
 	if err := app.InitPlugins(); err != nil {
 		t.Fatalf("InitPlugins: %v", err)
 	}
-	return app, p
+	srv := httptest.NewServer(app.Router())
+	t.Cleanup(srv.Close)
+	return srv, p
 }
 
-// fullTestApp wires the demo pages so the design + live routes exist.
-func fullTestApp(t *testing.T) (*framework.App, *Plugin) {
+func fullTestServer(t *testing.T) (*httptest.Server, *Plugin) {
 	t.Helper()
-	return newTestApp(t, WithDevGrantAll(), WithDemoPage())
+	return newTestServer(t, WithDevGrantAll(), WithDemoPage())
 }
 
-func postJSON(t *testing.T, srvURL, path string, body any) (*http.Response, string) {
+func readResp(t *testing.T, resp *http.Response, err error, label string) (*http.Response, string) {
 	t.Helper()
-	payload, err := json.Marshal(body)
 	if err != nil {
-		t.Fatalf("marshal payload: %v", err)
-	}
-	resp, err := http.Post(srvURL+path, "application/json", strings.NewReader(string(payload)))
-	if err != nil {
-		t.Fatalf("POST %s: %v", path, err)
-	}
-	raw, _ := io.ReadAll(resp.Body)
-	resp.Body.Close()
-	return resp, string(raw)
-}
-
-func postForm(t *testing.T, srvURL, path string, form url.Values) (*http.Response, string) {
-	t.Helper()
-	resp, err := http.PostForm(srvURL+path, form)
-	if err != nil {
-		t.Fatalf("POST %s: %v", path, err)
+		t.Fatalf("%s: %v", label, err)
 	}
 	raw, _ := io.ReadAll(resp.Body)
 	resp.Body.Close()
@@ -95,500 +70,262 @@ func postForm(t *testing.T, srvURL, path string, form url.Values) (*http.Respons
 func getBody(t *testing.T, srvURL, path string) (*http.Response, string) {
 	t.Helper()
 	resp, err := http.Get(srvURL + path)
-	if err != nil {
-		t.Fatalf("GET %s: %v", path, err)
-	}
-	raw, _ := io.ReadAll(resp.Body)
-	resp.Body.Close()
-	return resp, string(raw)
+	return readResp(t, resp, err, "GET "+path)
 }
 
-// --- assets -----------------------------------------------------------------
+func postJSON(t *testing.T, srvURL, path string, body any) (*http.Response, string) {
+	t.Helper()
+	payload, err := json.Marshal(body)
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	resp, err := http.Post(srvURL+path, "application/json", strings.NewReader(string(payload)))
+	return readResp(t, resp, err, "POST "+path)
+}
+
+func postForm(t *testing.T, srvURL, path string, form url.Values) (*http.Response, string) {
+	t.Helper()
+	resp, err := http.PostForm(srvURL+path, form)
+	return readResp(t, resp, err, "POST "+path)
+}
+
+func assertContainsAll(t *testing.T, hay string, wants ...string) {
+	t.Helper()
+	for _, w := range wants {
+		if !strings.Contains(hay, w) {
+			t.Errorf("missing %q", w)
+		}
+	}
+}
 
 func TestInitServesAssetsWithCorrectContentTypes(t *testing.T) {
-	app, _ := fullTestApp(t)
-	srv := httptest.NewServer(app.Router())
-	defer srv.Close()
-
-	cases := []struct{ path, wantCT string }{
+	srv, _ := fullTestServer(t)
+	for _, c := range []struct{ path, ct string }{
 		{BuilderHTMLURL, "text/html; charset=utf-8"},
 		{BuilderJSURL, "text/javascript; charset=utf-8"},
 		{BuilderCSSURL, "text/css; charset=utf-8"},
 		{AdapterScriptURL, "text/javascript; charset=utf-8"},
-	}
-	for _, c := range cases {
+	} {
 		resp, body := getBody(t, srv.URL, c.path)
-		if resp.Header.Get("Content-Type") != c.wantCT {
-			t.Errorf("%s: content-type=%q want %q", c.path, resp.Header.Get("Content-Type"), c.wantCT)
-		}
-		if resp.StatusCode != http.StatusOK {
-			t.Errorf("%s: status=%d body=%s", c.path, resp.StatusCode, body)
+		if resp.StatusCode != http.StatusOK || resp.Header.Get("Content-Type") != c.ct {
+			t.Errorf("%s: status=%d ct=%q want 200 %q body=%s", c.path, resp.StatusCode, resp.Header.Get("Content-Type"), c.ct, body)
 		}
 	}
 }
 
-// TestFramedAssetsCarryHeaderRelaxation proves the platform AssetServer carries
-// the framing/CORP/CSP relaxation that lets the host frame its OWN builder
-// document, AND that the fixed framedCSP carries connect-src 'none' + sandbox
-// allow-scripts — the directives that force every save across the bridge
-// instead of letting the frame persist anything itself.
 func TestFramedAssetsCarryHeaderRelaxation(t *testing.T) {
-	app, _ := fullTestApp(t)
-	srv := httptest.NewServer(app.Router())
-	defer srv.Close()
-
+	srv, _ := fullTestServer(t)
 	for _, path := range []string{BuilderHTMLURL, BuilderJSURL, BuilderCSSURL} {
 		resp, _ := getBody(t, srv.URL, path)
 		csp := resp.Header.Get("Content-Security-Policy")
-		if !strings.Contains(csp, "connect-src 'none'") {
-			t.Errorf("%s: framed CSP missing connect-src 'none': %q", path, csp)
-		}
-		if !strings.Contains(csp, "sandbox allow-scripts") {
-			t.Errorf("%s: framed CSP missing sandbox allow-scripts: %q", path, csp)
-		}
-		if resp.Header.Get("Cross-Origin-Resource-Policy") != "cross-origin" {
-			t.Errorf("%s: CORP=%q want cross-origin", path, resp.Header.Get("Cross-Origin-Resource-Policy"))
+		if !strings.Contains(csp, "connect-src 'none'") || !strings.Contains(csp, "sandbox allow-scripts") ||
+			resp.Header.Get("Cross-Origin-Resource-Policy") != "cross-origin" {
+			t.Errorf("%s: csp=%q corp=%q", path, csp, resp.Header.Get("Cross-Origin-Resource-Policy"))
 		}
 	}
 }
 
-// --- demo pages + mount --------------------------------------------------------
-
 func TestDemoPagesContainMountBrokerAndLiveLink(t *testing.T) {
-	app, _ := fullTestApp(t)
-	srv := httptest.NewServer(app.Router())
-	defer srv.Close()
-
+	srv, _ := fullTestServer(t)
 	_, design := getBody(t, srv.URL, DemoURL)
-	for _, want := range []string{
-		`data-fui-plugin="formbuilder"`,
-		`<script src="` + pluginhost.BrokerScriptURL,
-		`<script src="` + AdapterScriptURL,
-		`href="/formbuilder/live"`,
-		"schema formbuilder-v1",
-	} {
-		if !strings.Contains(design, want) {
-			t.Errorf("design page missing %q", want)
-		}
-	}
-
+	assertContainsAll(t, design, `data-fui-plugin="formbuilder"`, `<script src="`+pluginhost.BrokerScriptURL, `<script src="`+AdapterScriptURL, `href="/formbuilder/live"`, "schema formbuilder-v1")
 	resp, live := getBody(t, srv.URL, LiveURL)
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("live GET status=%d", resp.StatusCode)
 	}
-	for _, want := range []string{
-		`id="fb-verdict" data-verdict="fresh"`,
-		"<form",
-		"fui-form",
-	} {
-		if !strings.Contains(live, want) {
-			t.Errorf("live page missing %q", want)
-		}
-	}
+	assertContainsAll(t, live, `id="fb-verdict" data-verdict="fresh"`, "<form", "fui-form")
 }
 
-// TestMountPublishesFieldName pins the hidden-input contract: a mount with a
-// custom Field name that never reaches the adapter silently loses the schema
-// on submit.
 func TestMountPublishesFieldName(t *testing.T) {
-	custom := Mount(MountConfig{DocID: "orders", Field: "orders_schema", Doc: `{"version":"formbuilder-v1","fields":[]}`})
-	html := string(custom)
-	for _, want := range []string{
-		`data-fui-plugin="formbuilder"`,
-		`data-fui-plugin-docid="orders"`,
-		`data-fui-plugin-field="orders_schema"`,
-		`<input type="hidden" name="orders_schema">`,
-	} {
-		if !strings.Contains(html, want) {
-			t.Errorf("mount missing %q:\n%s", want, html)
-		}
-	}
+	html := string(Mount(MountConfig{DocID: "orders", Field: "orders_schema", Doc: `{"version":"formbuilder-v1","fields":[]}`}))
+	assertContainsAll(t, html, `data-fui-plugin="formbuilder"`, `data-fui-plugin-docid="orders"`, `data-fui-plugin-field="orders_schema"`, `<input type="hidden" name="orders_schema">`)
 }
-
-// --- /save --------------------------------------------------------------------
 
 func TestSaveValidatesNormalisesAndRoundTrips(t *testing.T) {
-	app, p := fullTestApp(t)
-	srv := httptest.NewServer(app.Router())
-	defer srv.Close()
-
+	srv, p := fullTestServer(t)
 	doc := sevenTypeDoc()
-	resp, body := postJSON(t, srv.URL, SaveURL, map[string]any{
-		"docId": "demo", "doc": doc, "schemaVersion": SchemaVersion,
-	})
+	resp, body := postJSON(t, srv.URL, SaveURL, map[string]any{"docId": "demo", "doc": doc, "schemaVersion": SchemaVersion})
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("save status=%d body=%s", resp.StatusCode, body)
 	}
 	var saved struct {
-		Status string  `json:"status"`
-		Fields int     `json:"fields"`
-		Rules  float64 `json:"rules"`
+		Fields int
+		Rules  float64
 	}
-	if err := json.Unmarshal([]byte(body), &saved); err != nil {
-		t.Fatalf("decode save response: %v (%s)", err, body)
+	if err := json.Unmarshal([]byte(body), &saved); err != nil || saved.Fields != 7 || saved.Rules != 9 {
+		t.Fatalf("saved=%+v err=%v", saved, err)
 	}
-	if saved.Fields != 7 {
-		t.Errorf("fields=%d want 7", saved.Fields)
-	}
-	// required(full_name,email,terms)=3 + minlen/maxlen/pattern=3 + min/max=2
-	// + notes maxlen=1 → 9 rules.
-	if saved.Rules != 9 {
-		t.Errorf("rules=%v want 9", saved.Rules)
-	}
-
 	got, ok := p.LoadDoc(nil, "demo")
 	if !ok {
 		t.Fatal("doc not persisted")
 	}
 	var back Doc
-	if err := json.Unmarshal([]byte(got), &back); err != nil {
-		t.Fatalf("persisted doc does not parse: %v", err)
-	}
-	if len(back.Fields) != len(doc.Fields) {
-		t.Fatalf("round trip lost fields: %d want %d", len(back.Fields), len(doc.Fields))
+	if err := json.Unmarshal([]byte(got), &back); err != nil || len(back.Fields) != len(doc.Fields) {
+		t.Fatalf("round trip: err=%v len=%d", err, len(back.Fields))
 	}
 	for i := range doc.Fields {
 		if back.Fields[i].Name != doc.Fields[i].Name || back.Fields[i].Type != doc.Fields[i].Type {
-			t.Errorf("field %d: got %+v want %+v", i, back.Fields[i], doc.Fields[i])
+			t.Errorf("field %d mismatch", i)
 		}
 	}
-
-	// Normalisation: version stamped even when the frame omits it; an empty
-	// label defaults to the name.
-	resp2, _ := postJSON(t, srv.URL, SaveURL, map[string]any{
-		"docId": "noversion",
-		"doc":   Doc{Fields: []Field{{Type: "text", Name: "anon"}}},
-	})
+	resp2, _ := postJSON(t, srv.URL, SaveURL, map[string]any{"docId": "noversion", "doc": Doc{Fields: []Field{{Type: "text", Name: "anon"}}}})
 	if resp2.StatusCode != http.StatusOK {
 		t.Fatalf("versionless save failed")
 	}
 	nv, _ := p.LoadDoc(nil, "noversion")
-	if !strings.Contains(nv, `"formbuilder-v1"`) {
-		t.Errorf("version not stamped on save: %s", nv)
-	}
-	if !strings.Contains(nv, `"label":"anon"`) {
-		t.Errorf("empty label not defaulted to the name: %s", nv)
-	}
+	assertContainsAll(t, nv, `"formbuilder-v1"`, `"label":"anon"`)
 }
 
-// TestSaveRefusesBadSchemas is the refusal table: every class of bad schema
-// gets a SPECIFIC 400 code, and nothing is persisted — the doc the store held
-// before the attempt is the doc it holds after.
 func TestSaveRefusesBadSchemas(t *testing.T) {
-	app, p := fullTestApp(t)
-	srv := httptest.NewServer(app.Router())
-	defer srv.Close()
-
-	// Seed a good doc; refusals must leave it untouched.
+	srv, p := fullTestServer(t)
 	if resp, body := postJSON(t, srv.URL, SaveURL, map[string]any{"docId": "demo", "doc": sevenTypeDoc()}); resp.StatusCode != 200 {
 		t.Fatalf("seed save failed: %d %s", resp.StatusCode, body)
 	}
 	before, _ := p.LoadDoc(nil, "demo")
-
-	f := func(mutate func(*Doc)) Doc {
-		d := sevenTypeDoc()
-		mutate(&d)
-		return d
+	mut := func(fn func(*Doc)) Doc { d := sevenTypeDoc(); fn(&d); return d }
+	many := make([]Field, maxFields+1)
+	for i := range many {
+		many[i] = Field{Type: "text", Name: fmt.Sprintf("f_%c_%03d", 'a'+i%26, i), Label: "F"}
 	}
-	cases := []struct {
+	for _, c := range []struct {
 		name string
 		doc  Doc
 		code string
 	}{
-		{"unknown field type", f(func(d *Doc) { d.Fields[0].Type = "dropdown" }), ErrUnknownFieldType},
-		{"duplicate name", f(func(d *Doc) { d.Fields[1].Name = "full_name" }), ErrDuplicateName},
-		{"empty name", f(func(d *Doc) { d.Fields[0].Name = "" }), ErrEmptyName},
-		{"invalid name (uppercase)", f(func(d *Doc) { d.Fields[0].Name = "FullName" }), ErrInvalidName},
-		{"invalid name (leading digit)", f(func(d *Doc) { d.Fields[0].Name = "1name" }), ErrInvalidName},
-		{"invalid name (hyphen)", f(func(d *Doc) { d.Fields[0].Name = "full-name" }), ErrInvalidName},
-		{"uncompilable pattern", f(func(d *Doc) { d.Fields[0].Rules.Pattern = "([unclosed" }), ErrBadRule},
-		{"inverted range", f(func(d *Doc) { d.Fields[2].Rules.Min, d.Fields[2].Rules.Max = new(20.0), new(1.0) }), ErrBadRule},
-		{"inverted lengths", f(func(d *Doc) { d.Fields[0].Rules.MinLength, d.Fields[0].Rules.MaxLength = new(80.0), new(2.0) }), ErrBadRule},
-		{"negative minLength", f(func(d *Doc) { d.Fields[0].Rules.MinLength = new(-1.0) }), ErrBadRule},
-		{"fractional minLength", f(func(d *Doc) { d.Fields[0].Rules.MinLength = new(2.5) }), ErrBadRule},
-		{"length rule on number", f(func(d *Doc) { d.Fields[2].Rules.MinLength = new(1.0) }), ErrBadRule},
-		{"range rule on text", f(func(d *Doc) { d.Fields[0].Rules.Min = new(1.0) }), ErrBadRule},
-		{"pattern on date", f(func(d *Doc) { d.Fields[6].Rules.Pattern = "^2" }), ErrBadRule},
-		{"markup in label", f(func(d *Doc) { d.Fields[0].Label = "<b>bold</b>" }), ErrMarkup},
-		{"markup in help", f(func(d *Doc) { d.Fields[0].Help = "use < 10 chars" }), ErrMarkup},
-		{"markup in option", f(func(d *Doc) { d.Fields[4].Options = []string{"<img src=x>"} }), ErrMarkup},
+		{"unknown field type", mut(func(d *Doc) { d.Fields[0].Type = "dropdown" }), ErrUnknownFieldType},
+		{"duplicate name", mut(func(d *Doc) { d.Fields[1].Name = "full_name" }), ErrDuplicateName},
+		{"empty name", mut(func(d *Doc) { d.Fields[0].Name = "" }), ErrEmptyName},
+		{"invalid name (uppercase)", mut(func(d *Doc) { d.Fields[0].Name = "FullName" }), ErrInvalidName},
+		{"invalid name (leading digit)", mut(func(d *Doc) { d.Fields[0].Name = "1name" }), ErrInvalidName},
+		{"invalid name (hyphen)", mut(func(d *Doc) { d.Fields[0].Name = "full-name" }), ErrInvalidName},
+		{"uncompilable pattern", mut(func(d *Doc) { d.Fields[0].Rules.Pattern = "([unclosed" }), ErrBadRule},
+		{"inverted range", mut(func(d *Doc) { d.Fields[2].Rules.Min, d.Fields[2].Rules.Max = new(20.0), new(1.0) }), ErrBadRule},
+		{"inverted lengths", mut(func(d *Doc) { d.Fields[0].Rules.MinLength, d.Fields[0].Rules.MaxLength = new(80.0), new(2.0) }), ErrBadRule},
+		{"negative minLength", mut(func(d *Doc) { d.Fields[0].Rules.MinLength = new(-1.0) }), ErrBadRule},
+		{"fractional minLength", mut(func(d *Doc) { d.Fields[0].Rules.MinLength = new(2.5) }), ErrBadRule},
+		{"length rule on number", mut(func(d *Doc) { d.Fields[2].Rules.MinLength = new(1.0) }), ErrBadRule},
+		{"range rule on text", mut(func(d *Doc) { d.Fields[0].Rules.Min = new(1.0) }), ErrBadRule},
+		{"pattern on date", mut(func(d *Doc) { d.Fields[6].Rules.Pattern = "^2" }), ErrBadRule},
+		{"markup in label", mut(func(d *Doc) { d.Fields[0].Label = "<b>bold</b>" }), ErrMarkup},
+		{"markup in help", mut(func(d *Doc) { d.Fields[0].Help = "use < 10 chars" }), ErrMarkup},
+		{"markup in option", mut(func(d *Doc) { d.Fields[4].Options = []string{"<img src=x>"} }), ErrMarkup},
 		{"unknown version", Doc{Version: "formbuilder-v2", Fields: sevenTypeDoc().Fields[:1]}, ErrUnknownVersion},
-		{"select without options", f(func(d *Doc) { d.Fields[4].Options = nil }), ErrBadSelect},
-		{"select with empty option", f(func(d *Doc) { d.Fields[4].Options = []string{"starter", ""} }), ErrBadSelect},
-		{"options on a text field", f(func(d *Doc) { d.Fields[0].Options = []string{"a"} }), ErrBadSelect},
-		{"too many fields", Doc{Version: SchemaVersion, Fields: manyFields(maxFields + 1)}, ErrTooManyFields},
-	}
-	for _, c := range cases {
+		{"select without options", mut(func(d *Doc) { d.Fields[4].Options = nil }), ErrBadSelect},
+		{"select with empty option", mut(func(d *Doc) { d.Fields[4].Options = []string{"starter", ""} }), ErrBadSelect},
+		{"options on a text field", mut(func(d *Doc) { d.Fields[0].Options = []string{"a"} }), ErrBadSelect},
+		{"too many fields", Doc{Version: SchemaVersion, Fields: many}, ErrTooManyFields},
+	} {
 		resp, body := postJSON(t, srv.URL, SaveURL, map[string]any{"docId": "demo", "doc": c.doc})
-		if resp.StatusCode != http.StatusBadRequest {
-			t.Errorf("%s: status=%d want 400 (body %s)", c.name, resp.StatusCode, body)
-			continue
+		if resp.StatusCode != http.StatusBadRequest || !strings.Contains(body, `"error":"`+c.code+`"`) {
+			t.Errorf("%s: status=%d body=%s want 400 %s", c.name, resp.StatusCode, body, c.code)
 		}
-		if !strings.Contains(body, `"error":"`+c.code+`"`) {
-			t.Errorf("%s: code mismatch: want %q in %s", c.name, c.code, body)
-		}
-		after, _ := p.LoadDoc(nil, "demo")
-		if after != before {
-			t.Errorf("%s: refusal was persisted — store mutated", c.name)
+		if after, _ := p.LoadDoc(nil, "demo"); after != before {
+			t.Errorf("%s: store mutated on refusal", c.name)
 		}
 	}
 }
 
-func manyFields(n int) []Field {
-	out := make([]Field, 0, n)
-	for i := range n {
-		out = append(out, Field{Type: "text", Name: "f_" + string(rune('a'+i%26)) + "_" + itoa(i), Label: "F"})
-	}
-	return out
-}
-
-func itoa(i int) string {
-	return string(rune('0'+i%10)) + string(rune('0'+(i/10)%10)) + string(rune('0'+(i/100)%10))
-}
-
-// TestSaveRejectsTrailingData pins the envelope contract: exactly one JSON
-// value, trailing garbage refused, trailing whitespace accepted.
 func TestSaveRejectsTrailingData(t *testing.T) {
-	app, _ := fullTestApp(t)
-	srv := httptest.NewServer(app.Router())
-	defer srv.Close()
-
-	resp, err := http.Post(srv.URL+SaveURL, "application/json",
-		strings.NewReader(`{"docId":"x","doc":null} {"docId":"y"}`))
-	if err != nil {
-		t.Fatal(err)
+	srv, _ := fullTestServer(t)
+	r1, err1 := http.Post(srv.URL+SaveURL, "application/json", strings.NewReader(`{"docId":"x","doc":null} {"docId":"y"}`))
+	resp, raw := readResp(t, r1, err1, "POST trailing object")
+	if resp.StatusCode != http.StatusBadRequest || !strings.Contains(raw, ErrBadJSON) {
+		t.Errorf("trailing object: %d %s", resp.StatusCode, raw)
 	}
-	raw, _ := io.ReadAll(resp.Body)
-	resp.Body.Close()
-	if resp.StatusCode != http.StatusBadRequest || !strings.Contains(string(raw), ErrBadJSON) {
-		t.Errorf("trailing object: status=%d body=%s", resp.StatusCode, raw)
-	}
-
-	resp2, err := http.Post(srv.URL+SaveURL, "application/json",
-		strings.NewReader("{\"docId\":\"trailingws\",\"doc\":{\"version\":\"formbuilder-v1\",\"fields\":[]}}\n"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	raw2, _ := io.ReadAll(resp2.Body)
-	resp2.Body.Close()
+	r2, err2 := http.Post(srv.URL+SaveURL, "application/json", strings.NewReader("{\"docId\":\"trailingws\",\"doc\":{\"version\":\"formbuilder-v1\",\"fields\":[]}}\n"))
+	resp2, raw2 := readResp(t, r2, err2, "POST trailing newline")
 	if resp2.StatusCode != http.StatusOK {
-		t.Errorf("trailing newline should be accepted: status=%d body=%s", resp2.StatusCode, raw2)
+		t.Errorf("trailing newline: %d %s", resp2.StatusCode, raw2)
 	}
 }
 
-// TestSavedDocContainsNoMarkup is the data-only proof: after a full save, the
-// persisted doc JSON contains no "<" anywhere and no markup-ish keys. A
-// builder that ever emitted HTML — a preview string, a rich label, anything —
-// fails here, and the plugin's whole claim goes with it.
 func TestSavedDocContainsNoMarkup(t *testing.T) {
-	app, p := fullTestApp(t)
-	srv := httptest.NewServer(app.Router())
-	defer srv.Close()
-
+	srv, p := fullTestServer(t)
 	postJSON(t, srv.URL, SaveURL, map[string]any{"docId": "demo", "doc": sevenTypeDoc()})
 	got, ok := p.LoadDoc(nil, "demo")
-	if !ok {
-		t.Fatal("doc not persisted")
+	if !ok || strings.Contains(got, "<") {
+		t.Fatalf("persisted doc ok=%v body=%s", ok, got)
 	}
-	if strings.Contains(got, "<") {
-		t.Errorf("persisted doc contains markup:\n%s", got)
-	}
-	for _, key := range []string{"html", "markup", "innerHTML"} {
+	for _, key := range []string{"html", "markup", "innerhtml"} {
 		if strings.Contains(strings.ToLower(got), `"`+key+`"`) {
-			t.Errorf("persisted doc carries a %q key:\n%s", key, got)
+			t.Errorf("persisted doc carries %q", key)
 		}
 	}
 }
 
-// --- the live form: the server-side enforcement proof ---------------------------
-
-// TestLiveFormRendersAllSevenTypes — the live route must render every type
-// the schema can declare, through the framework's own components.
 func TestLiveFormRendersAllSevenTypes(t *testing.T) {
-	app, _ := fullTestApp(t)
-	srv := httptest.NewServer(app.Router())
-	defer srv.Close()
-
+	srv, _ := fullTestServer(t)
 	postJSON(t, srv.URL, SaveURL, map[string]any{"docId": "demo", "doc": sevenTypeDoc()})
 	_, body := getBody(t, srv.URL, LiveURL)
-	for _, want := range []string{
-		`type="text"`,
-		`type="email"`,
-		`type="number"`,
-		`type="date"`,
-		"<textarea",
-		"<select",
-		`type="checkbox"`,
-		`name="full_name"`,
-		`name="seats"`,
-		`name="terms"`,
-	} {
-		if !strings.Contains(body, want) {
-			t.Errorf("live form missing %q", want)
-		}
-	}
+	assertContainsAll(t, body, `type="text"`, `type="email"`, `type="number"`, `type="date"`, "<textarea", "<select", `type="checkbox"`, `name="full_name"`, `name="seats"`, `name="terms"`)
 }
 
-// TestLiveFormServerRejectsRuleViolations is THE test: a plain HTTP POST —
-// the frame bypassed entirely — carrying values that violate rules the frame
-// would have blocked. If the server accepted them, the plugin would prove
-// nothing. Also proves the verdict page carries the refusal, and that a
-// clean POST is accepted with its values echoed.
 func TestLiveFormServerRejectsRuleViolations(t *testing.T) {
-	app, _ := fullTestApp(t)
-	srv := httptest.NewServer(app.Router())
-	defer srv.Close()
-
+	srv, _ := fullTestServer(t)
 	postJSON(t, srv.URL, SaveURL, map[string]any{"docId": "demo", "doc": sevenTypeDoc()})
-
 	bad := url.Values{
-		"full_name": {""},                       // required, left empty
-		"email":     {"not-an-email"},           // invalid email
-		"seats":     {"99"},                     // max 20
-		"notes":     {strings.Repeat("x", 201)}, // max length 200
-		"plan":      {"enterprise"},             // not a listed option
-		// terms: absent — required checkbox
-		"start": {"31-12-2026"}, // wrong date shape
+		"full_name": {""}, "email": {"not-an-email"}, "seats": {"99"},
+		"notes": {strings.Repeat("x", 201)}, "plan": {"enterprise"}, "start": {"31-12-2026"},
 	}
 	resp, body := postForm(t, srv.URL, LiveURL, bad)
 	if resp.StatusCode != http.StatusUnprocessableEntity {
 		t.Fatalf("invalid POST status=%d want 422", resp.StatusCode)
 	}
-	if !strings.Contains(body, `data-verdict="rejected"`) {
-		t.Error("rejection page missing the rejected verdict banner")
-	}
-	for _, want := range []string{
-		"This field is required.",
-		"Enter a valid email address.",
-		"Must be at most 20.",
-		"Use at most 200 characters.",
-		"Choose one of the listed options.",
-		"This box must be checked.",
-		"Enter a date as YYYY-MM-DD.",
-	} {
-		if !strings.Contains(body, want) {
-			t.Errorf("rejection page missing field error %q", want)
-		}
-	}
+	assertContainsAll(t, body, `data-verdict="rejected"`, "This field is required.", "Enter a valid email address.", "Must be at most 20.", "Use at most 200 characters.", "Choose one of the listed options.", "This box must be checked.", "Enter a date as YYYY-MM-DD.")
 	if strings.Contains(body, `data-verdict="accepted"`) || strings.Contains(body, "accepted by Go") {
-		t.Error("invalid POST produced the accepted view")
+		t.Error("invalid POST produced accepted view")
 	}
-
-	// The pattern rule, exercised on its own: everything else valid, the
-	// name breaks the schema's regexp.
 	patternBad := validValues()
 	patternBad.Set("full_name", "ada lovelace")
-	respP, bodyP := postForm(t, srv.URL, LiveURL, patternBad)
-	if respP.StatusCode != http.StatusUnprocessableEntity {
-		t.Fatalf("pattern-violating POST status=%d want 422", respP.StatusCode)
+	if respP, bodyP := postForm(t, srv.URL, LiveURL, patternBad); respP.StatusCode != http.StatusUnprocessableEntity || !strings.Contains(bodyP, "does not match the required pattern") {
+		t.Fatalf("pattern refusal failed: %d", respP.StatusCode)
 	}
-	if !strings.Contains(bodyP, "does not match the required pattern") {
-		t.Error("pattern violation not refused with the pattern error")
-	}
-
-	good := validValues()
-	resp2, body2 := postForm(t, srv.URL, LiveURL, good)
+	resp2, body2 := postForm(t, srv.URL, LiveURL, validValues())
 	if resp2.StatusCode != http.StatusOK {
-		t.Fatalf("valid POST status=%d body=%s", resp2.StatusCode, body2)
+		t.Fatalf("valid POST status=%d", resp2.StatusCode)
 	}
-	if !strings.Contains(body2, `data-verdict="accepted"`) {
-		t.Error("valid POST missing the accepted verdict banner")
-	}
-	if !strings.Contains(body2, "Ada Lovelace") || !strings.Contains(body2, "ada@example.com") {
-		t.Error("accepted view missing the submitted values")
-	}
+	assertContainsAll(t, body2, `data-verdict="accepted"`, "Ada Lovelace", "ada@example.com")
 }
 
-// TestLiveFormEnforcesSelectMembershipOnOptionalField: membership is a schema
-// constraint, not a UX hint — a crafted POST with a foreign value is refused
-// even when the field is optional.
 func TestLiveFormEnforcesSelectMembershipOnOptionalField(t *testing.T) {
-	app, _ := fullTestApp(t)
-	srv := httptest.NewServer(app.Router())
-	defer srv.Close()
-
+	srv, _ := fullTestServer(t)
 	postJSON(t, srv.URL, SaveURL, map[string]any{"docId": "demo", "doc": sevenTypeDoc()})
-	// plan is optional in sevenTypeDoc; a foreign value must still be refused.
 	bad := validValues()
 	bad.Set("plan", "not-a-plan")
-	resp, body := postForm(t, srv.URL, LiveURL, bad)
-	if resp.StatusCode != http.StatusUnprocessableEntity {
-		t.Fatalf("foreign option status=%d want 422", resp.StatusCode)
-	}
-	if !strings.Contains(body, "Choose one of the listed options.") {
-		t.Error("foreign option not refused with the membership error")
+	if resp, body := postForm(t, srv.URL, LiveURL, bad); resp.StatusCode != http.StatusUnprocessableEntity || !strings.Contains(body, "Choose one of the listed options.") {
+		t.Fatalf("foreign option: status=%d", resp.StatusCode)
 	}
 }
 
-// TestLiveFormFallsBackToDemoDocThenSavedDoc: before anything is saved, the
-// live route renders the demo canvas — and after a save, it renders THAT.
 func TestLiveFormFallsBackToDemoDocThenSavedDoc(t *testing.T) {
-	app, _ := fullTestApp(t)
-	srv := httptest.NewServer(app.Router())
-	defer srv.Close()
-
+	srv, _ := fullTestServer(t)
 	_, body := getBody(t, srv.URL, LiveURL)
-	if !strings.Contains(body, `name="full_name"`) || !strings.Contains(body, `name="pitch"`) {
-		t.Error("fresh live page does not render the demo canvas")
-	}
-
-	custom := Doc{Version: SchemaVersion, Fields: []Field{
-		{Type: "text", Name: "only_field", Label: "Only field"},
-	}}
-	postJSON(t, srv.URL, SaveURL, map[string]any{"docId": "demo", "doc": custom})
+	assertContainsAll(t, body, `name="full_name"`, `name="pitch"`)
+	postJSON(t, srv.URL, SaveURL, map[string]any{"docId": "demo", "doc": Doc{Version: SchemaVersion, Fields: []Field{{Type: "text", Name: "only_field", Label: "Only field"}}}})
 	_, body2 := getBody(t, srv.URL, LiveURL)
 	if !strings.Contains(body2, `name="only_field"`) || strings.Contains(body2, `name="pitch"`) {
-		t.Error("live page did not switch to the saved schema")
+		t.Error("live page did not switch to saved schema")
 	}
 }
 
-// --- capability gate -------------------------------------------------------------
-
-// TestRouteDeniedWithoutCapability proves the gate is wired into the route: a
-// token whose scopes lack the capability gets 403 + E_CAPABILITY_DENIED.
 func TestRouteDeniedWithoutCapability(t *testing.T) {
-	app, _ := newTestApp(t) // no WithDevGrantAll
-	srv := httptest.NewServer(app.Router())
-	defer srv.Close()
-
-	deniedCtx := auth.WithTokenScopes(context.Background(), []string{"posts:read"})
-	req := httptest.NewRequest(http.MethodPost, SaveURL,
-		strings.NewReader(`{"docId":"demo","doc":null}`))
+	srv, _ := newTestServer(t)
+	req := httptest.NewRequest(http.MethodPost, SaveURL, strings.NewReader(`{"docId":"demo","doc":null}`)).
+		WithContext(auth.WithTokenScopes(context.Background(), []string{"posts:read"}))
 	req.Header.Set("Content-Type", "application/json")
 	rec := httptest.NewRecorder()
-	srv.Config.Handler.ServeHTTP(rec, req.WithContext(deniedCtx)) //nolint — direct handler use keeps ctx scopes
-	resp := rec.Result()
-	raw, _ := io.ReadAll(resp.Body)
-	resp.Body.Close()
-
-	var body struct {
-		Error      string `json:"error"`
-		Capability string `json:"capability"`
-	}
-	_ = json.Unmarshal(raw, &body)
-	if resp.StatusCode != http.StatusForbidden || body.Error != "E_CAPABILITY_DENIED" {
-		t.Errorf("denied token POST save: status=%d error=%q capability=%q, want 403 E_CAPABILITY_DENIED",
-			resp.StatusCode, body.Error, body.Capability)
+	srv.Config.Handler.ServeHTTP(rec, req)
+	var body struct{ Error string }
+	_ = json.Unmarshal(rec.Body.Bytes(), &body)
+	if rec.Code != http.StatusForbidden || body.Error != "E_CAPABILITY_DENIED" {
+		t.Errorf("got %d %q, want 403 E_CAPABILITY_DENIED", rec.Code, body.Error)
 	}
 }
 
-// TestManifestInvariants pins what internal/registry also enforces from
-// plugins.json: opaque sandbox, no allow-same-origin, schema.
 func TestManifestInvariants(t *testing.T) {
-	_, p := fullTestApp(t)
+	_, p := fullTestServer(t)
 	m := p.Manifest()
-	if m.Isolation != pluginhost.IsolationSandboxOpaque {
-		t.Errorf("isolation=%q", m.Isolation)
-	}
-	if len(m.Sandbox) != 1 || m.Sandbox[0] != "allow-scripts" {
-		t.Errorf("sandbox=%v want exactly [allow-scripts]", m.Sandbox)
-	}
-	for _, tok := range m.Sandbox {
-		if tok == "allow-same-origin" {
-			t.Error("sandbox contains allow-same-origin")
-		}
-	}
-	if m.Schema != SchemaVersion || m.Entry != BuilderHTMLURL {
-		t.Errorf("manifest schema/entry drifted: %q %q", m.Schema, m.Entry)
+	if m.Isolation != pluginhost.IsolationSandboxOpaque || len(m.Sandbox) != 1 || m.Sandbox[0] != "allow-scripts" || m.Schema != SchemaVersion || m.Entry != BuilderHTMLURL {
+		t.Errorf("manifest invariant failed: %+v", m)
 	}
 }

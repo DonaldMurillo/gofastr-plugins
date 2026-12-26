@@ -1,37 +1,20 @@
-// Command gofastr-plugin vendors a GoFastr plugin into a consumer's own repo,
-// shadcn-style: it copies the plugin's source so the consumer owns and can edit
-// it, with no dependency on gofastr-plugins left behind.
-//
-// The vendored copy is the whole point — a consumer who ejects owns the code,
-// can patch it, and depends only on gofastr itself. That works because every
-// plugin package imports exactly one path from this repo (pluginhost, a
-// compatibility alias whose symbols forward to gofastr/framework/pluginhost),
-// plus richtext which also imports its own sibling richtext/ssr. The eject
-// rewrites both away, so the vendored tree reaches only gofastr core.
-//
-// The source tree and the curated registry are embedded into this binary at
-// build time (see package gofastrplugins), so the CLI is hermetic: no network,
-// no module-cache archaeology, no `go` subprocess at eject time.
 package main
 
 import (
+	"flag"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"runtime/debug"
 	"strings"
+
+	gofastrplugins "github.com/DonaldMurillo/gofastr-plugins"
+	"github.com/DonaldMurillo/gofastr-plugins/internal/eject"
+	"github.com/DonaldMurillo/gofastr-plugins/internal/registry"
 )
 
-func main() {
-	os.Exit(run(os.Args[1:]))
-}
+func main() { os.Exit(run(os.Args[1:])) }
 
-// run dispatches a subcommand and returns the process exit code. Exit codes:
-//   - 0: success (including `diff` finding no drift)
-//   - 1: a recoverable failure the caller may want to script around — conflict
-//     without --force, unknown plugin, missing go.mod, or drift found by `diff`
-//   - 2: usage error
 func run(args []string) int {
 	if len(args) == 0 {
 		printRootHelp(os.Stdout)
@@ -57,9 +40,28 @@ func run(args []string) int {
 	}
 }
 
-// printRootHelp is the top-level usage. It mirrors the brief's USAGE block and
-// is the single source of truth for what the command does — a user reading only
-// this should be able to run list/add/diff without consulting docs.
+func parseFlags(fs *flag.FlagSet, args []string) (int, bool) {
+	if err := fs.Parse(args); err != nil {
+		if err == flag.ErrHelp {
+			return 0, false
+		}
+		return 2, false
+	}
+	return 0, true
+}
+
+func loadRegistryMap() (map[string]registry.Plugin, error) {
+	idx, err := registry.ParseIndex(gofastrplugins.RegistryJSON())
+	if err != nil {
+		return nil, err
+	}
+	byName := make(map[string]registry.Plugin, len(idx.Plugins))
+	for _, p := range idx.Plugins {
+		byName[p.Name] = p
+	}
+	return byName, nil
+}
+
 func printRootHelp(w *os.File) {
 	fmt.Fprint(w, `gofastr-plugin — vendor a GoFastr plugin into your own repo
 
@@ -92,10 +94,6 @@ gofastr-plugins — the code is yours.
 `)
 }
 
-// cliVersion is the provenance stamp recorded in the lock as "ejectedFrom".
-// Under `go run github.com/DonaldMurillo/gofastr-plugins/cmd/gofastr-plugin@vX`
-// it is the tagged version; from a checkout it is "(devel)". The lock records
-// whichever it is so a later `diff` knows which upstream the eject came from.
 func cliVersion() string {
 	if info, ok := debug.ReadBuildInfo(); ok && info.Main.Version != "" && info.Main.Version != "(devel)" {
 		return info.Main.Version
@@ -103,53 +101,107 @@ func cliVersion() string {
 	return "(devel)"
 }
 
-// projectRoot walks up from the cwd to the nearest directory containing a
-// go.mod, returning its absolute path and the module line. The command only
-// makes sense inside a Go module: there is nowhere else to put a vendored
-// package whose import path must resolve.
-func projectRoot() (root, module string, err error) {
+func projectRoot() (string, string, error) {
 	cwd, err := os.Getwd()
 	if err != nil {
 		return "", "", err
 	}
-	dir := cwd
-	for {
-		if info, statErr := os.Stat(filepath.Join(dir, "go.mod")); statErr == nil && !info.IsDir() {
-			mod, mErr := parseModuleLine(filepath.Join(dir, "go.mod"))
-			if mErr != nil {
-				return "", "", fmt.Errorf("reading %s: %w", filepath.Join(dir, "go.mod"), mErr)
+	for dir := cwd; ; {
+		gomod := filepath.Join(dir, "go.mod")
+		if info, err := os.Stat(gomod); err == nil && !info.IsDir() {
+			mod, err := parseModuleLine(gomod)
+			if err != nil {
+				return "", "", fmt.Errorf("reading %s: %w", gomod, err)
 			}
 			return dir, mod, nil
 		}
 		parent := filepath.Dir(dir)
 		if parent == dir {
-			return "", "", fmt.Errorf("no go.mod found walking up from %s — "+
-				"gofastr-plugin must run inside a Go module", cwd)
+			return "", "", fmt.Errorf("no go.mod found walking up from %s — gofastr-plugin must run inside a Go module", cwd)
 		}
 		dir = parent
 	}
 }
 
-// parseModuleLine reads just the `module` directive from a go.mod. The full
-// file is golang.org/x/mod's job; for the CLI a line scan is enough and keeps
-// the dependency surface at zero.
 func parseModuleLine(path string) (string, error) {
 	b, err := os.ReadFile(path)
 	if err != nil {
 		return "", err
 	}
 	for _, line := range strings.Split(string(b), "\n") {
-		l := strings.TrimSpace(line)
-		if strings.HasPrefix(l, "module ") {
-			return strings.TrimSpace(strings.TrimPrefix(l, "module ")), nil
+		if mod, ok := strings.CutPrefix(strings.TrimSpace(line), "module "); ok {
+			return strings.TrimSpace(mod), nil
 		}
 	}
 	return "", fmt.Errorf("no module directive in %s", path)
 }
 
-// hasGo reports whether the go tool is on PATH. Used by `diff` to decide
-// whether to offer a build step; `add` does not need go (the embed is hermetic).
-func hasGo() bool {
-	_, err := exec.LookPath("go")
-	return err == nil
+func cmdList(args []string) int {
+	fs := flag.NewFlagSet("list", flag.ContinueOnError)
+	fs.Usage = func() {
+		fmt.Fprint(os.Stderr, "usage: gofastr-plugin list\n\n  prints every plugin in the embedded registry\n")
+	}
+	if code, ok := parseFlags(fs, args); !ok {
+		return code
+	}
+	idx, err := registry.ParseIndex(gofastrplugins.RegistryJSON())
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "gofastr-plugin: parsing embedded registry: %v\n", err)
+		return 1
+	}
+	vendored := map[string]bool{}
+	if root, _, err := projectRoot(); err == nil {
+		if lock, err := eject.LoadLock(filepath.Join(root, eject.LockFileName)); err == nil {
+			for name, lp := range lock.Plugins {
+				if lp != nil && len(lp.Files) > 0 {
+					vendored[name] = true
+				}
+			}
+		}
+	}
+	nameW, verW, isoW := 0, 0, 0
+	for _, p := range idx.Plugins {
+		nameW, verW, isoW = max(nameW, len(p.Name)), max(verW, len(p.Version)), max(isoW, len(p.Isolation))
+	}
+	for _, p := range idx.Plugins {
+		mark := ""
+		if vendored[p.Name] {
+			mark = " [vendored]"
+		}
+		fmt.Printf("  %-*s  %-*s  %-*s  %s%s\n", nameW, p.Name, verW, p.Version, isoW, p.Isolation, oneLine(p.Description), mark)
+	}
+	return 0
+}
+
+func oneLine(s string) string {
+	for _, sep := range []string{". ", ".\n"} {
+		if i := strings.Index(s, sep); i > 0 {
+			return strings.TrimSpace(s[:i])
+		}
+	}
+	return strings.TrimSpace(s)
+}
+
+type guidance struct{ snippet, note, docsURL string }
+
+func guidanceFor(name, pkgDir, planDir, destImport, ejectedFrom, docsPath string) guidance {
+	g := guidance{snippet: fmt.Sprintf("import %q\n\napp.RegisterPlugin(%s.New(%s.WithDemoPage()))", destImport, pkgDir, pkgDir)}
+	switch name {
+	case "richtext":
+		g.note = `WithDemoPage serves the editor at "/"; use richtext.WithDemoRoute("/your/path") if your app owns the homepage.`
+	case "pdf":
+		g.note = "Default mode is view-only. Redaction needs pdf.WithMode(pdf.ModeRedact) AND a pdf.WithExportHandler — ModeRedact refuses to construct without somewhere for the produced bytes to go. The frame's connect-src 'none' cage is enforced by the plugin itself."
+	case "map":
+		g.note = "Host-page CSP must allow connect-src/img-src https://tiles.openfreemap.org and worker-src blob: for MapLibre to fetch OpenFreeMap tiles and spawn its worker. The plugin runs trusted (host page), not sandboxed."
+	case "tour":
+		g.note = "Runs trusted in the host page (not sandboxed) so it can spotlight real DOM elements. Register tours server-side with tour.WithTour(id, steps)."
+	case "speech":
+		g.snippet = fmt.Sprintf("import (\n\t\"os\"\n\n\t%q\n)\n\napp.RegisterPlugin(%s.New(\n\t%s.WithRuntime(os.DirFS(\"./speech-runtime\")),\n\t%s.WithModels(os.DirFS(\"./speech-models\")),\n\t%s.WithDemoPage(),\n))",
+			destImport, pkgDir, pkgDir, pkgDir, pkgDir)
+		g.note = fmt.Sprintf("Fetch the pinned Whisper runtime and model once via %s/scripts/fetch-runtime.sh and %s/scripts/fetch-model.sh, allow microphone=(self) via framework.WithSecurityHeaders, and ensure your app mounts uihost to serve /__gofastr/* assets.", planDir, planDir)
+	}
+	if docsPath != "" {
+		g.docsURL = fmt.Sprintf("https://github.com/DonaldMurillo/gofastr-plugins/blob/%s/%s", ejectedFrom, strings.TrimPrefix(docsPath, "/"))
+	}
+	return g
 }
