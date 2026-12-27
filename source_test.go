@@ -1,6 +1,7 @@
 package gofastrplugins
 
 import (
+	"fmt"
 	"io/fs"
 	"os"
 	"os/exec"
@@ -224,5 +225,132 @@ func TestChangelogRecordsEveryShippedPlugin(t *testing.T) {
 		if !strings.Contains(body, p.Name) && (dir == "" || !strings.Contains(body, dir)) {
 			t.Errorf("plugin %q missing from CHANGELOG.md", p.Name)
 		}
+	}
+}
+
+func checkPluginTestSprawl(root string) ([]string, error) {
+	const (
+		maxPerPkg      = 4
+		smallLines     = 150
+		mergeableSum   = 600
+		maxRepoTests   = 50
+		maxTestProdBps = 6000
+	)
+	osSuffix := regexp.MustCompile(`_(linux|darwin|windows|unix|amd64|arm64|wasm)_test\.go$`)
+	pkgDecl := regexp.MustCompile(`(?m)^package\s+(\w+)`)
+	type tf struct {
+		name  string
+		lines int
+	}
+	pkgCounts := map[string]int{}
+	groups := map[string][]tf{}
+	prodLines, testLines, totalTestFiles := 0, 0, 0
+	err := filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.IsDir() {
+			n := d.Name()
+			if p != root && (strings.HasPrefix(n, ".") || strings.HasPrefix(n, "_") || n == "node_modules" || n == "vendor" || n == "testdata" || n == "dist") {
+				return fs.SkipDir
+			}
+			return nil
+		}
+		if !strings.HasSuffix(d.Name(), ".go") {
+			return nil
+		}
+		data, err := os.ReadFile(p)
+		if err != nil {
+			return err
+		}
+		head := string(data[:min(len(data), 512)])
+		if strings.Contains(head, "Code generated") && strings.Contains(head, "DO NOT EDIT.") {
+			return nil
+		}
+		lines := strings.Count(string(data), "\n")
+		if len(data) > 0 && data[len(data)-1] != '\n' {
+			lines++
+		}
+		if !strings.HasSuffix(d.Name(), "_test.go") {
+			prodLines += lines
+			return nil
+		}
+		testLines += lines
+		totalTestFiles++
+		relDir, _ := filepath.Rel(root, filepath.Dir(p))
+		relDir = filepath.ToSlash(relDir)
+		pkgCounts[relDir]++
+		if osSuffix.MatchString(d.Name()) || strings.Contains(head, "//go:build") || strings.Contains(head, "// +build") {
+			return nil
+		}
+		if m := pkgDecl.FindSubmatch(data); m != nil {
+			key := relDir + ":" + string(m[1])
+			groups[key] = append(groups[key], tf{name: d.Name(), lines: lines})
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	var errs []string
+	for dir, cnt := range pkgCounts {
+		if cnt > maxPerPkg {
+			errs = append(errs, fmt.Sprintf("%s: has %d *_test.go files (max %d); extend an existing suite", dir, cnt, maxPerPkg))
+		}
+	}
+	for key, fs := range groups {
+		if len(fs) < 2 {
+			continue
+		}
+		for i, f := range fs {
+			if f.lines >= smallLines {
+				continue
+			}
+			for j, other := range fs {
+				if j != i && other.lines+f.lines <= mergeableSum {
+					errs = append(errs, key+": small *_test.go "+f.name+" fits inside sibling "+other.name)
+					break
+				}
+			}
+		}
+	}
+	if totalTestFiles > maxRepoTests {
+		errs = append(errs, "repo exceeds total *_test.go ceiling")
+	}
+	if prodLines >= 1000 && testLines*10000/prodLines > maxTestProdBps {
+		errs = append(errs, "repo test/prod line ratio exceeds 60% ceiling")
+	}
+	return errs, nil
+}
+
+func TestTestFileSprawlAndRatioStaysUnderCeiling(t *testing.T) {
+	errs, err := checkPluginTestSprawl(".")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, msg := range errs {
+		t.Error(msg)
+	}
+}
+
+func TestCheckPluginTestSprawlRejectsViolations(t *testing.T) {
+	root := t.TempDir()
+	body := "package p\n" + strings.Repeat("var _ = 1\n", 180)
+	for _, name := range []string{"a_test.go", "b_test.go", "c_test.go", "d_test.go", "e_test.go"} {
+		if err := os.WriteFile(filepath.Join(root, name), []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if errs, err := checkPluginTestSprawl(root); err != nil || len(errs) == 0 {
+		t.Fatalf("expected excess-file finding, got errs=%v err=%v", errs, err)
+	}
+	small := t.TempDir()
+	for _, name := range []string{"one_test.go", "two_test.go"} {
+		if err := os.WriteFile(filepath.Join(small, name), []byte("package p\nvar _ = 1\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if errs, err := checkPluginTestSprawl(small); err != nil || len(errs) == 0 {
+		t.Fatalf("expected small-sibling finding, got errs=%v err=%v", errs, err)
 	}
 }
