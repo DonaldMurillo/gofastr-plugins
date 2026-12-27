@@ -230,14 +230,17 @@ func TestChangelogRecordsEveryShippedPlugin(t *testing.T) {
 
 func checkPluginTestSprawl(root string) ([]string, error) {
 	const (
-		maxPerPkg      = 4
-		smallLines     = 150
-		mergeableSum   = 600
-		maxRepoTests   = 50
-		maxTestProdBps = 6000
+		maxPerPkg         = 4
+		smallLines        = 150
+		mergeableSum      = 600
+		maxRepoTests      = 50
+		maxTestProdBps    = 6000
+		maxProdCommentBps = 300
+		maxTestCommentBps = 100
 	)
 	osSuffix := regexp.MustCompile(`_(linux|darwin|windows|unix|amd64|arm64|wasm)_test\.go$`)
 	pkgDecl := regexp.MustCompile(`(?m)^package\s+(\w+)`)
+	directive := regexp.MustCompile(`^//(go:|gofastr:|nolint|line |export | ?\+build)`)
 	type tf struct {
 		name  string
 		lines int
@@ -245,6 +248,7 @@ func checkPluginTestSprawl(root string) ([]string, error) {
 	pkgCounts := map[string]int{}
 	groups := map[string][]tf{}
 	prodLines, testLines, totalTestFiles := 0, 0, 0
+	prodComments, prodNonBlank, testComments, testNonBlank := 0, 0, 0, 0
 	err := filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
@@ -267,15 +271,31 @@ func checkPluginTestSprawl(root string) ([]string, error) {
 		if strings.Contains(head, "Code generated") && strings.Contains(head, "DO NOT EDIT.") {
 			return nil
 		}
-		lines := strings.Count(string(data), "\n")
+		text := string(data)
+		lines := strings.Count(text, "\n")
 		if len(data) > 0 && data[len(data)-1] != '\n' {
 			lines++
 		}
+		comments, nonBlank := 0, 0
+		for _, raw := range strings.Split(text, "\n") {
+			s := strings.TrimLeft(raw, " \t\r")
+			if s == "" {
+				continue
+			}
+			nonBlank++
+			if strings.HasPrefix(s, "//") && !directive.MatchString(s) {
+				comments++
+			}
+		}
 		if !strings.HasSuffix(d.Name(), "_test.go") {
 			prodLines += lines
+			prodComments += comments
+			prodNonBlank += nonBlank
 			return nil
 		}
 		testLines += lines
+		testComments += comments
+		testNonBlank += nonBlank
 		totalTestFiles++
 		relDir, _ := filepath.Rel(root, filepath.Dir(p))
 		relDir = filepath.ToSlash(relDir)
@@ -319,6 +339,12 @@ func checkPluginTestSprawl(root string) ([]string, error) {
 	}
 	if prodLines >= 1000 && testLines*10000/prodLines > maxTestProdBps {
 		errs = append(errs, "repo test/prod line ratio exceeds 60% ceiling")
+	}
+	if prodNonBlank >= 1000 && prodComments*10000/prodNonBlank > maxProdCommentBps {
+		errs = append(errs, "repo prod comment ratio exceeds 3.0% ceiling")
+	}
+	if testNonBlank >= 1000 && testComments*10000/testNonBlank > maxTestCommentBps {
+		errs = append(errs, "repo test comment ratio exceeds 1.0% ceiling")
 	}
 	return errs, nil
 }
