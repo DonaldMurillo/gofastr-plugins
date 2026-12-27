@@ -312,6 +312,9 @@ func e2eBrowserCtx(t *testing.T) context.Context {
 	t.Helper()
 	browserOnce.Do(func() {
 		opts := append(baseChromeOpts(),
+			chromedp.Flag("disable-background-timer-throttling", true),
+			chromedp.Flag("disable-renderer-backgrounding", true),
+			chromedp.Flag("disable-backgrounding-occluded-windows", true),
 			chromedp.Flag("disable-blink-features", "AutomationControlled"),
 			chromedp.UserAgent("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"))
 		allocCtx, allocCancel := chromedp.NewExecAllocator(context.Background(), opts...)
@@ -364,6 +367,7 @@ func e2eSetup(t *testing.T) (*fakeVendor, *e2eApp, context.Context) {
 	if testing.Short() {
 		t.Skip("e2e: -short")
 	}
+	t.Parallel()
 	v := newFakeVendor(t)
 	return v, newE2EApp(t, v), e2eBrowserCtx(t)
 }
@@ -463,6 +467,7 @@ func TestBotAutomationCapturesDropped(t *testing.T) {
 	if testing.Short() {
 		t.Skip("e2e: -short")
 	}
+	t.Parallel()
 	vendor := newFakeVendor(t)
 	app, ctx := newE2EApp(t, vendor), botBrowserCtx(t)
 	if webdriver, err := chromedp.Run(ctx, chromedp.Evaluate[bool](`navigator.webdriver`)); err != nil || !webdriver {

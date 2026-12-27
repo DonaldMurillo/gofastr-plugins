@@ -13,14 +13,15 @@
 //
 // Opt-in like the editor shots: SHOTS=1 npm run shots. Output is gitignored.
 import { test, expect, type Page } from "@playwright/test";
-import { PAGES } from "./pages";
+import { PAGES, RECIPES } from "./pages";
 import { mkdirSync } from "node:fs";
 
 const SHOTS = process.env.SHOTS === "1";
 const DIR = "shots";
+const RECIPE_SET = new Set(RECIPES);
 
 test.skip(!SHOTS, "screenshot capture is opt-in: SHOTS=1 npm run shots");
-test.describe.configure({ mode: "serial" });
+test.describe.configure({ mode: "parallel" });
 
 test.beforeAll(() => mkdirSync(DIR, { recursive: true }));
 
@@ -41,20 +42,24 @@ test.beforeAll(() => mkdirSync(DIR, { recursive: true }));
 // Derived from plugins.json + recipes/ — see tests/pages.ts for why neither
 // list is written out here any more.
 
+function routeFor(slug: string): string {
+  return RECIPE_SET.has(slug) ? `/recipes/${slug}` : `/${slug}`;
+}
+
 /**
  * Wait for the plugin to be up, generically.
  *
  * The broker sets __pluginReady on every sandboxed frame it mounts, so this
  * needs no per-plugin knowledge and cannot fall behind a new plugin's private
- * readiness mirror. Trusted host-page plugins have no frame at all, so a page
- * that never grows one is given a fixed settle instead of being failed — this
- * is a capture, and a blank shot of a broken page is itself the finding.
+ * readiness mirror. Trusted host-page plugins and recipe landing pages have no
+ * sandboxed frame at all, so they settle immediately once loaded — this is a
+ * capture, and a blank shot of a broken page is itself the finding.
  */
 async function settle(page: Page): Promise<void> {
   await page
     .waitForFunction(
       () => {
-        const f = document.querySelector("iframe") as (HTMLIFrameElement & { __pluginReady?: boolean }) | null;
+        const f = document.querySelector("iframe[sandbox]") as (HTMLIFrameElement & { __pluginReady?: boolean }) | null;
         return !f || f.__pluginReady === true;
       },
       undefined,
@@ -63,53 +68,58 @@ async function settle(page: Page): Promise<void> {
     .catch(() => {
       /* captured as-is; see above */
     });
-  await page.waitForTimeout(900);
+  await page.waitForTimeout(450);
 }
 
-async function shoot(page: Page, slug: string, scheme: "light" | "dark"): Promise<void> {
-  await page.goto(`/${slug}`);
+async function applyScheme(page: Page, scheme: "light" | "dark"): Promise<void> {
   const current = await page.evaluate(() => document.documentElement.dataset.colorScheme);
-  if (current !== scheme) {
-    // Best effort, on purpose. The tour plugin lays a spotlight overlay across
-    // the page, so its toggle is not clickable while the tour runs — and a
-    // capture job that fails because one page's control is obstructed captures
-    // nothing, which is worse than capturing that page in one scheme. Fall
-    // back to setting the attribute directly; if even that does not take, the
-    // shot is still taken and the reader sees what is there.
-    const toggle = page.locator("#fui-scheme-toggle");
-    if (await toggle.count()) {
-      await toggle
-        .first()
-        .click({ timeout: 5_000 })
-        .catch(async () => {
-          await page.evaluate((s) => {
-            document.documentElement.dataset.colorScheme = s;
-          }, scheme);
-        });
-      await page.waitForTimeout(500); // token re-bridge into the frame
-    } else {
-      await page.evaluate((s) => {
-        document.documentElement.dataset.colorScheme = s;
-      }, scheme);
-      await page.waitForTimeout(200);
-    }
+  if (current === scheme) return;
+  // Best effort, on purpose. The tour plugin lays a spotlight overlay across
+  // the page, so its toggle is not clickable while the tour runs — and a
+  // capture job that fails because one page's control is obstructed captures
+  // nothing, which is worse than capturing that page in one scheme. Fall
+  // back to setting the attribute directly; if even that does not take, the
+  // shot is still taken and the reader sees what is there.
+  const toggle = page.locator("#fui-scheme-toggle");
+  if (await toggle.count()) {
+    await toggle
+      .first()
+      .click({ timeout: 1_500 })
+      .catch(async () => {
+        await page.evaluate((s) => {
+          document.documentElement.dataset.colorScheme = s;
+        }, scheme);
+      });
+    await page.waitForTimeout(450); // token re-bridge into the frame
+  } else {
+    await page.evaluate((s) => {
+      document.documentElement.dataset.colorScheme = s;
+      if (document.documentElement.hasAttribute("data-theme")) {
+        document.documentElement.setAttribute("data-theme", s);
+      }
+    }, scheme);
+    await page.waitForTimeout(150);
   }
-  await settle(page);
-  await page.screenshot({ path: `${DIR}/demo-${slug}-${scheme}.png`, fullPage: true });
 }
 
 for (const slug of PAGES) {
   test(`shots: ${slug}`, async ({ page }) => {
     test.setTimeout(120_000);
+    const route = routeFor(slug);
     await page.setViewportSize({ width: 1280, height: 900 });
-    await shoot(page, slug, "light");
-    await shoot(page, slug, "dark");
+    await page.goto(route);
+    await applyScheme(page, "light");
+    await settle(page);
+    await page.screenshot({ path: `${DIR}/demo-${slug}-light.png`, fullPage: true });
+
+    await applyScheme(page, "dark");
+    await page.screenshot({ path: `${DIR}/demo-${slug}-dark.png`, fullPage: true });
 
     // 390px, where the real defects have been: a frame height that fits a
     // toolbar and no content, controls that wrap into a column, cards that
     // stop stacking. The design standard names this width specifically.
     await page.setViewportSize({ width: 390, height: 844 });
-    await page.goto(`/${slug}`);
+    await page.goto(route);
     await settle(page);
     await page.screenshot({ path: `${DIR}/demo-${slug}-mobile.png`, fullPage: true });
   });
