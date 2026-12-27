@@ -10,28 +10,13 @@ import (
 	"github.com/DonaldMurillo/gofastr/core/render"
 )
 
-// Render turns a NORMALIZED spec into a standalone SVG. Pure and
-// deterministic: the same spec always yields the same bytes (pinned by the
-// golden tests). The SVG is themed through the host page's design tokens
-// with conservative fallbacks, so it is correct on its own — that is the
-// whole point of the SSR path.
 func Render(s Spec) render.HTML {
 	xDom, yDom := Extents(s)
 	W, H := *s.Options.Width, *s.Options.Height
-
-	// ── geometry ───────────────────────────────────────────────────────
-	// Fixed, boring margins. The SVG scales via viewBox; nothing here needs
-	// to be clever.
 	const (
-		padLeft   = 56.0
-		padRight  = 18.0
-		padTop    = 12.0
-		padBottom = 10.0
-		xTickH    = 22.0 // tick line + label
-		labelH    = 16.0 // axis caption
-		headerH   = 30.0 // title row (shared with the legend)
+		padLeft, padRight, padTop, padBottom = 56.0, 18.0, 12.0, 10.0
+		xTickH, labelH, headerH              = 22.0, 16.0, 30.0
 	)
-
 	hasHeader := s.Title != "" || *s.Options.Legend
 	bottomExtra := xTickH
 	if s.Axes.X.Label != "" {
@@ -41,62 +26,44 @@ func Render(s Spec) render.HTML {
 	if hasHeader {
 		top += headerH
 	}
-	plotL, plotR := padLeft, W-padRight
-	plotT, plotB := top, H-padBottom-bottomExtra
+	plotL, plotR, plotT, plotB := padLeft, W-padRight, top, H-padBottom-bottomExtra
 	plotW, plotH := plotR-plotL, plotB-plotT
-
 	sx := func(v float64) float64 { return plotL + (v-xDom[0])/(xDom[1]-xDom[0])*plotW }
 	sy := func(v float64) float64 { return plotB - (v-yDom[0])/(yDom[1]-yDom[0])*plotH }
 
-	xTicks := Ticks(xDom[0], xDom[1], float64(*s.Axes.X.TickCount))
-	yTicks := Ticks(yDom[0], yDom[1], float64(*s.Axes.Y.TickCount))
-	xLabels := TickLabels(xDom, *s.Axes.X.TickCount)
-	yLabels := TickLabels(yDom, *s.Axes.Y.TickCount)
+	xTicks, yTicks := Ticks(xDom[0], xDom[1], float64(*s.Axes.X.TickCount)), Ticks(yDom[0], yDom[1], float64(*s.Axes.Y.TickCount))
+	xLabels, yLabels := TickLabels(xDom, *s.Axes.X.TickCount), TickLabels(yDom, *s.Axes.Y.TickCount)
 
 	var b strings.Builder
 	b.Grow(4096)
-
 	aria := s.Title
 	if aria == "" {
 		aria = "chart"
 	}
-	fmt.Fprintf(&b,
-		`<svg class="gofastr-chart-svg" viewBox="0 0 %s %s" width="100%%" role="img" aria-label="%s" data-domain-x="%s" data-domain-y="%s" aria-description="Server-rendered chart (chart-v1).">`,
+	fmt.Fprintf(&b, `<svg class="gofastr-chart-svg" viewBox="0 0 %s %s" width="100%%" role="img" aria-label="%s" data-domain-x="%s" data-domain-y="%s" aria-description="Server-rendered chart (chart-v1).">`,
 		fnum(W), fnum(H), render.Escape(aria), fdom(xDom), fdom(yDom))
-	b.WriteString(chartStyleCSS)
+	b.WriteString(chartStyleCSS + `<title>` + render.Escape(aria) + `</title>`)
 
-	// <title> for the accessibility tree.
-	b.WriteString(`<title>`)
-	b.WriteString(render.Escape(aria))
-	b.WriteString(`</title>`)
-
-	// ── header: title (left) + legend (right) ──────────────────────────
 	if hasHeader {
 		if s.Title != "" {
-			fmt.Fprintf(&b,
-				`<text class="gofastr-chart-title" x="%s" y="%s">%s</text>`,
-				fnum(plotL), fnum(top-9), render.Escape(s.Title))
+			fmt.Fprintf(&b, `<text class="gofastr-chart-title" x="%s" y="%s">%s</text>`, fnum(plotL), fnum(top-9), render.Escape(s.Title))
 		}
 		if *s.Options.Legend {
 			writeLegend(&b, s, W-padRight, top-9)
 		}
 	}
 
-	// ── grid (under everything) ────────────────────────────────────────
 	b.WriteString(`<g class="gofastr-chart-grid" aria-hidden="true">`)
 	for _, v := range yTicks {
 		yy := sy(v)
-		fmt.Fprintf(&b, `<line x1="%s" y1="%s" x2="%s" y2="%s"/>`,
-			fnum(plotL), fnum(yy), fnum(plotR), fnum(yy))
+		fmt.Fprintf(&b, `<line x1="%s" y1="%s" x2="%s" y2="%s"/>`, fnum(plotL), fnum(yy), fnum(plotR), fnum(yy))
 	}
 	for _, v := range xTicks {
 		xx := sx(v)
-		fmt.Fprintf(&b, `<line x1="%s" y1="%s" x2="%s" y2="%s"/>`,
-			fnum(xx), fnum(plotT), fnum(xx), fnum(plotB))
+		fmt.Fprintf(&b, `<line x1="%s" y1="%s" x2="%s" y2="%s"/>`, fnum(xx), fnum(plotT), fnum(xx), fnum(plotB))
 	}
 	b.WriteString(`</g>`)
 
-	// ── series ─────────────────────────────────────────────────────────
 	for i, ser := range s.Series {
 		fmt.Fprintf(&b, `<g class="gofastr-chart-series gofastr-chart-s%d" data-series="%s" aria-label="%s">`,
 			i%MaxSeries, render.Escape(ser.Name), render.Escape(ser.Name))
@@ -113,22 +80,18 @@ func Render(s Spec) render.HTML {
 			writeBars(&b, s, i, sx, sy, yDom)
 		case TypeScatter:
 			for _, p := range ser.Points {
-				fmt.Fprintf(&b, `<circle class="gofastr-chart-dot" cx="%s" cy="%s" r="4"/>`,
-					fnum(sx(*p.X)), fnum(sy(*p.Y)))
+				fmt.Fprintf(&b, `<circle class="gofastr-chart-dot" cx="%s" cy="%s" r="4"/>`, fnum(sx(*p.X)), fnum(sy(*p.Y)))
 			}
 		}
 		b.WriteString(`</g>`)
 	}
 
-	// ── axes (over the marks so data never hides the frame) ────────────
 	writeXAxis(&b, s, xTicks, xLabels, sx, plotL, plotR, plotB, H-padBottom)
 	writeYAxis(&b, s, yTicks, yLabels, sy, plotL, plotT, plotB)
-
 	b.WriteString(`</svg>`)
 	return render.HTML(b.String())
 }
 
-// RenderJSON parses then renders. Convenience for handlers.
 func RenderJSON(raw []byte) (render.HTML, error) {
 	s, err := ParseSpec(raw)
 	if err != nil {
@@ -137,18 +100,13 @@ func RenderJSON(raw []byte) (render.HTML, error) {
 	return Render(s), nil
 }
 
-// ── pieces ────────────────────────────────────────────────────────────
-
 func writeXAxis(b *strings.Builder, s Spec, ticks []float64, labels []string, sx func(float64) float64, l, r, axisY, labelY float64) {
-	b.WriteString(`<g class="gofastr-chart-axis gofastr-chart-axis-x" data-axis="x">`)
-	fmt.Fprintf(b, `<line class="gofastr-chart-axis-line" x1="%s" y1="%s" x2="%s" y2="%s"/>`,
+	fmt.Fprintf(b, `<g class="gofastr-chart-axis gofastr-chart-axis-x" data-axis="x"><line class="gofastr-chart-axis-line" x1="%s" y1="%s" x2="%s" y2="%s"/>`,
 		fnum(l), fnum(axisY), fnum(r), fnum(axisY))
 	for i, v := range ticks {
 		xx := sx(v)
-		fmt.Fprintf(b, `<line class="gofastr-chart-tick" x1="%s" y1="%s" x2="%s" y2="%s"/>`,
-			fnum(xx), fnum(axisY), fnum(xx), fnum(axisY+5))
-		fmt.Fprintf(b, `<text class="gofastr-chart-tick-label" x="%s" y="%s" text-anchor="middle">%s</text>`,
-			fnum(xx), fnum(axisY+16), render.Escape(labelAt(labels, i)))
+		fmt.Fprintf(b, `<line class="gofastr-chart-tick" x1="%s" y1="%s" x2="%s" y2="%s"/><text class="gofastr-chart-tick-label" x="%s" y="%s" text-anchor="middle">%s</text>`,
+			fnum(xx), fnum(axisY), fnum(xx), fnum(axisY+5), fnum(xx), fnum(axisY+16), render.Escape(labelAt(labels, i)))
 	}
 	if s.Axes.X.Label != "" {
 		fmt.Fprintf(b, `<text class="gofastr-chart-axis-label" x="%s" y="%s" text-anchor="middle">%s</text>`,
@@ -158,15 +116,12 @@ func writeXAxis(b *strings.Builder, s Spec, ticks []float64, labels []string, sx
 }
 
 func writeYAxis(b *strings.Builder, s Spec, ticks []float64, labels []string, sy func(float64) float64, axisX, t, bot float64) {
-	b.WriteString(`<g class="gofastr-chart-axis gofastr-chart-axis-y" data-axis="y">`)
-	fmt.Fprintf(b, `<line class="gofastr-chart-axis-line" x1="%s" y1="%s" x2="%s" y2="%s"/>`,
+	fmt.Fprintf(b, `<g class="gofastr-chart-axis gofastr-chart-axis-y" data-axis="y"><line class="gofastr-chart-axis-line" x1="%s" y1="%s" x2="%s" y2="%s"/>`,
 		fnum(axisX), fnum(t), fnum(axisX), fnum(bot))
 	for i, v := range ticks {
 		yy := sy(v)
-		fmt.Fprintf(b, `<line class="gofastr-chart-tick" x1="%s" y1="%s" x2="%s" y2="%s"/>`,
-			fnum(axisX-5), fnum(yy), fnum(axisX), fnum(yy))
-		fmt.Fprintf(b, `<text class="gofastr-chart-tick-label" x="%s" y="%s" text-anchor="end">%s</text>`,
-			fnum(axisX-8), fnum(yy+3.5), render.Escape(labelAt(labels, i)))
+		fmt.Fprintf(b, `<line class="gofastr-chart-tick" x1="%s" y1="%s" x2="%s" y2="%s"/><text class="gofastr-chart-tick-label" x="%s" y="%s" text-anchor="end">%s</text>`,
+			fnum(axisX-5), fnum(yy), fnum(axisX), fnum(yy), fnum(axisX-8), fnum(yy+3.5), render.Escape(labelAt(labels, i)))
 	}
 	if s.Axes.Y.Label != "" {
 		cy := (t + bot) / 2
@@ -178,28 +133,15 @@ func writeYAxis(b *strings.Builder, s Spec, ticks []float64, labels []string, sy
 
 func writeLegend(b *strings.Builder, s Spec, right, y float64) {
 	b.WriteString(`<g class="gofastr-chart-legend" data-legend>`)
-	// Right-aligned row: positions are computed from the right edge
-	// backwards, but items are EMITTED in series order so the DOM order of
-	// [data-legend-name] matches the frame legend (and the series groups).
-	// Width is estimated at ~7px per rune (11-12px font); only the layout
-	// changes if the estimate is off, never the bytes.
-	//
-	// Note the attribute is data-legend-name, NOT data-series: data-series
-	// is reserved for the series mark groups so `[data-series]` selects
-	// exactly one element per series.
 	xs := make([]float64, len(s.Series))
 	x := right
 	for i := len(s.Series) - 1; i >= 0; i-- {
-		name := s.Series[i].Name
-		x -= 12 + 6 + 7*float64(len([]rune(name))) + 14
+		x -= 12 + 6 + 7*float64(len([]rune(s.Series[i].Name))) + 14
 		xs[i] = x
 	}
 	for i, ser := range s.Series {
-		fmt.Fprintf(b, `<g class="gofastr-chart-legend-item gofastr-chart-s%d" data-legend-item data-legend-name="%s" transform="translate(%s %s)">`,
-			i%MaxSeries, render.Escape(ser.Name), fnum(xs[i]), fnum(y-11))
-		b.WriteString(`<rect class="gofastr-chart-legend-swatch" width="12" height="12" rx="2"/>`)
-		fmt.Fprintf(b, `<text class="gofastr-chart-legend-text" x="18" y="11">%s</text>`, render.Escape(ser.Name))
-		b.WriteString(`</g>`)
+		fmt.Fprintf(b, `<g class="gofastr-chart-legend-item gofastr-chart-s%d" data-legend-item data-legend-name="%s" transform="translate(%s %s)"><rect class="gofastr-chart-legend-swatch" width="12" height="12" rx="2"/><text class="gofastr-chart-legend-text" x="18" y="11">%s</text></g>`,
+			i%MaxSeries, render.Escape(ser.Name), fnum(xs[i]), fnum(y-11), render.Escape(ser.Name))
 	}
 	b.WriteString(`</g>`)
 }
@@ -213,20 +155,14 @@ func writePolyline(b *strings.Builder, pts []Point, sx, sy func(float64) float64
 		if i > 0 {
 			pb.WriteByte(' ')
 		}
-		pb.WriteString(fnum(sx(*p.X)))
-		pb.WriteByte(',')
-		pb.WriteString(fnum(sy(*p.Y)))
+		pb.WriteString(fnum(sx(*p.X)) + "," + fnum(sy(*p.Y)))
 	}
 	fmt.Fprintf(b, `<polyline class="gofastr-chart-line" points="%s"/>`, pb.String())
 }
 
-// writeDots beads each data point with a small dot so the values are
-// readable on line and area charts — the same treatment the hydrated Plot
-// chart gives (the frame draws r=3.5 dots on line/area too).
 func writeDots(b *strings.Builder, pts []Point, sx, sy func(float64) float64, r float64) {
 	for _, p := range pts {
-		fmt.Fprintf(b, `<circle class="gofastr-chart-dot" cx="%s" cy="%s" r="%s"/>`,
-			fnum(sx(*p.X)), fnum(sy(*p.Y)), fnum(r))
+		fmt.Fprintf(b, `<circle class="gofastr-chart-dot" cx="%s" cy="%s" r="%s"/>`, fnum(sx(*p.X)), fnum(sy(*p.Y)), fnum(r))
 	}
 }
 
@@ -235,35 +171,16 @@ func writeArea(b *strings.Builder, pts []Point, sx, sy func(float64) float64, ba
 		return
 	}
 	var pb strings.Builder
-	pb.WriteString("M")
-	pb.WriteString(fnum(sx(*pts[0].X)))
-	pb.WriteByte(',')
-	pb.WriteString(fnum(sy(*pts[0].Y)))
+	pb.WriteString("M" + fnum(sx(*pts[0].X)) + "," + fnum(sy(*pts[0].Y)))
 	for _, p := range pts[1:] {
-		pb.WriteString(" L")
-		pb.WriteString(fnum(sx(*p.X)))
-		pb.WriteByte(',')
-		pb.WriteString(fnum(sy(*p.Y)))
+		pb.WriteString(" L" + fnum(sx(*p.X)) + "," + fnum(sy(*p.Y)))
 	}
 	last := pts[len(pts)-1]
-	pb.WriteString(" L")
-	pb.WriteString(fnum(sx(*last.X)))
-	pb.WriteByte(',')
-	pb.WriteString(fnum(baseY))
-	pb.WriteString(" L")
-	pb.WriteString(fnum(sx(*pts[0].X)))
-	pb.WriteByte(',')
-	pb.WriteString(fnum(baseY))
-	pb.WriteString(" Z")
+	pb.WriteString(" L" + fnum(sx(*last.X)) + "," + fnum(baseY) + " L" + fnum(sx(*pts[0].X)) + "," + fnum(baseY) + " Z")
 	fmt.Fprintf(b, `<path class="gofastr-chart-area" d="%s"/>`, pb.String())
 	writePolyline(b, pts, sx, sy)
 }
 
-// writeBars draws series seriesIdx as dodged bars: the group at each x
-// spans 0.8× the smallest adjacent-x gap, split into one slot per series;
-// each bar fills 90% of its slot, centered on its slot. The frame bundle
-// computes the identical layout in data units (chart/js/src/chart.ts), so
-// both renderers draw the same side-by-side bars.
 func writeBars(b *strings.Builder, s Spec, seriesIdx int, sx, sy func(float64) float64, yDom [2]float64) {
 	ser := s.Series[seriesIdx]
 	if len(ser.Points) == 0 {
@@ -271,22 +188,15 @@ func writeBars(b *strings.Builder, s Spec, seriesIdx int, sx, sy func(float64) f
 	}
 	n := len(s.Series)
 	zero := sy(math.Min(math.Max(0, yDom[0]), yDom[1]))
-
-	var barRect func(px float64) (left, width float64)
+	var barRect func(float64) (float64, float64)
 	if g := minXGap(s); math.IsInf(g, 1) {
-		// Single distinct x: no gap to scale from. Fixed 24px bars,
-		// dodged by 24px slots (pinned by the golden tests).
-		slot := 24.0
-		off := (float64(seriesIdx) - (float64(n)-1)/2) * slot
+		off := (float64(seriesIdx) - (float64(n)-1)/2) * 24.0
 		barRect = func(px float64) (float64, float64) { return sx(px) + off - 12, 24 }
 	} else {
 		slot := 0.8 * g / float64(n)
 		barW := 0.9 * slot
 		off := (float64(seriesIdx) - (float64(n)-1)/2) * slot
-		barRect = func(px float64) (float64, float64) {
-			l, r := sx(px+off-barW/2), sx(px+off+barW/2)
-			return l, r - l
-		}
+		barRect = func(px float64) (float64, float64) { l, r := sx(px+off-barW/2), sx(px+off+barW/2); return l, r - l }
 	}
 	for _, p := range ser.Points {
 		yy := sy(*p.Y)
@@ -313,22 +223,11 @@ func labelAt(labels []string, i int) string {
 	return ""
 }
 
-// fnum formats a pixel coordinate deterministically (2 fraction digits).
 func fnum(v float64) string { return strconv.FormatFloat(v, 'f', 2, 64) }
-
-// fdom formats a domain pair for the data-domain-* attributes. The frame
-// sets the twin attributes from the same doubles; the e2e agreement test
-// parses both back to numbers, so shortest-round-trip is the right format.
 func fdom(d [2]float64) string {
 	return strconv.FormatFloat(d[0], 'g', -1, 64) + "," + strconv.FormatFloat(d[1], 'g', -1, 64)
 }
 
-// chartStyleCSS themes the SVG through the HOST page's tokens with literal
-// fallbacks, so the static chart is presentable standalone and flips with
-// light/dark for free. Series slots 0–4 read distinct semantic color tokens
-// series are told apart at 1px stroke; slots 5–11 are color-mix derivations
-// of the same tokens (the frame bundle computes the same mixes from the
-// bridged token values — see chart/js/src/palette.ts).
 const chartStyleCSS = `<style>
 .gofastr-chart-svg{--gcc-bg:var(--color-background,#fff);--gcc-text:var(--color-text,#1c2024);--gcc-muted:var(--color-text-muted,#5b6470);--gcc-border:var(--color-border,#e3e6ea);--gcc-primary:var(--color-primary,#4f46e5);--gcc-info:var(--color-info,#1d4ed8);--gcc-success:var(--color-success,#166534);--gcc-accent:var(--color-accent,#7c3aed);--gcc-danger:var(--color-danger,#b91c1c);font-family:var(--font-body,system-ui,-apple-system,sans-serif);font-size:12px;display:block}
 .gofastr-chart-svg text{fill:var(--gcc-text)}

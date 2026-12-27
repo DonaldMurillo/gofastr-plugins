@@ -11,10 +11,6 @@ import (
 
 func demoTheme() style.Theme {
 	t := style.DefaultTheme()
-	// The house amber, in both schemes — the same values the other demo pages
-	// set. Left on style.DefaultTheme() this page rendered with the framework's
-	// purple accent while every plugin beside it was amber, which reads as a
-	// different product rather than a different plugin.
 	t.Colors.Primary = style.Color{Name: "primary", Value: "oklch(0.82 0.155 78)"}
 	t.Colors.PrimaryFg = style.Color{Name: "primary-fg", Value: "oklch(0.14 0.005 75)"}
 	t.Colors.Accent = style.Color{Name: "accent", Value: "oklch(0.82 0.155 78)"}
@@ -29,19 +25,11 @@ func demoTheme() style.Theme {
 		"border-strong": "#3F3F46",
 		"primary":       "#E0A040",
 		"primary-fg":    "#18181B",
-		// The pin-popup Delete label. The light-mode red is unreadable on this
-		// surface (~3.4:1); map.css falls back to the same value when a host
-		// defines no danger token.
-		"danger": "#F87171",
+		"danger":        "#F87171",
 	}
 	return t
 }
 
-// demoPlaces is the side-panel list. Clicking a card flies the map to the
-// coordinates and (when writable) drops a labelled pin there. The card list is
-// deliberately a handful of well-known places: enough to exercise flyTo +
-// addMarker + markerSelected without bloating the page. The stable card
-// attributes (data-id/lat/lng/zoom/label) are read by the demo script + e2e.
 var demoPlaces = []struct {
 	ID, Label string
 	Lat, Lng  float64
@@ -54,8 +42,6 @@ var demoPlaces = []struct {
 	{"saopaulo", "São Paulo", -23.5505, -46.6333, 11},
 }
 
-// demoStyles populates the toolbar style switcher (the OpenFreeMap style names).
-// The in-map style switcher control is seeded separately from MapConfig.Styles.
 var demoStyles = []struct{ Key, Label string }{
 	{"liberty", "Liberty"},
 	{"positron", "Positron"},
@@ -67,9 +53,6 @@ var demoStyles = []struct{ Key, Label string }{
 func (p *Plugin) renderDemo(r *http.Request) render.HTML {
 	tokens := demoTheme().CSSCustomProperties()
 
-	// Seed the mount with the saved doc (if any); else an empty doc that map.js
-	// expands into defaults. map.js treats an absent data-doc as "use config
-	// defaults", so an empty blob is fine.
 	docJSON, _ := p.LoadDoc(r.Context(), defaultDocID)
 
 	var styleOpts strings.Builder
@@ -102,8 +85,6 @@ func (p *Plugin) renderDemo(r *http.Request) render.HTML {
 	).Replace(demoPage))
 }
 
-// jsonFloat formats a float the way encoding/json does, so the data-* attributes
-// match the wire shape. (fmt verbs would clash with the literal % in the CSS.)
 func jsonFloat(f float64) string {
 	b, _ := json.Marshal(f)
 	return string(b)
@@ -126,12 +107,6 @@ func placeEmoji(id string) string {
 	}
 }
 
-// demoPage is the showcase. Placeholders are {{TOKENS}} (bridged theme CSS
-// custom properties), {{SAVE_URL}}, {{STYLE_OPTIONS}} (select options),
-// {{CARDS}} (location buttons), {{PLACES}} (JSON for the client), {{MOUNT}}
-// (the inline host-page mount element), {{MAP_CSS}}/{{MAP_JS}} (asset URLs). It
-// uses strings.NewReplacer (NOT fmt.Sprintf) because the CSS carries literal %
-// characters (translateX(-100%), color-mix(… 10% …)) that Sprintf would misread.
 const demoPage = `<!doctype html>
 <html lang="en" data-color-scheme="light">
 <head>

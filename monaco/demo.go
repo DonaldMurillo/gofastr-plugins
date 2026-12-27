@@ -10,10 +10,6 @@ import (
 	"github.com/DonaldMurillo/gofastr/core/render"
 )
 
-// schemeFromCookie reads the persisted color scheme (set by the demo toggle).
-// Defaults to "dark" — the gofastr showcase pages are dark, amber-accented, and
-// this demo matches them. Same cookie and default as richtext's, datagrid's
-// and mermaid's demos, so the pages open in the same scheme.
 func schemeFromCookie(r *http.Request) string {
 	if c, err := r.Cookie("fui-color-scheme"); err == nil && c.Value == "light" {
 		return "light"
@@ -21,36 +17,17 @@ func schemeFromCookie(r *http.Request) string {
 	return "dark"
 }
 
-// NOTE: this demo's tokens are the same warm-amber palette as richtext's, but
-// expressed as EXACT sRGB hex equivalents of the oklch values rather than
-// oklch itself: the mermaid/monaco bundles PARSE bridged token values in
-// JavaScript to compute their own theme colors, and their parsers reject
-// oklch outright ("Unsupported color format"/"Illegal value for token
-// color"), which killed the first render on this page. Browsers render the
-// hex equivalents pixel-identically, so the page still matches the product.
-// demoTheme mirrors the palette of the framework's own showcase site
-// (gofastr/examples/site — the "v2" design), identical to richtext's demo
-// theme so the demo pages read as one product: a warm near-black surface
-// ladder with a single amber accent, expressed in oklch. The amber accent
-// carries into both schemes; the full warm-dark ladder is the DarkColors
-// override, which the page shows by default (schemeFromCookie). Token-driven,
-// so the whole shell plus the bridged editor pick these up with no
-// per-element CSS.
 func demoTheme() style.Theme {
 	t := style.DefaultTheme()
-	// One amber accent, in both schemes (examples/site theme.go).
 	t.Colors.Primary = style.Color{Name: "primary", Value: "#FBB636"}
 	t.Colors.PrimaryFg = style.Color{Name: "primary-fg", Value: "#0A0907"}
 	t.Colors.Accent = style.Color{Name: "accent", Value: "#FBB636"}
-	// System font stack (examples/site ships no web font under its CSP).
 	t.Fonts.Body = style.Font{Name: "body", Value: "-apple-system, BlinkMacSystemFont, Inter, 'Segoe UI', system-ui, sans-serif"}
 	t.Fonts.Heading = style.Font{Name: "heading", Value: "-apple-system, BlinkMacSystemFont, Inter, 'Segoe UI', system-ui, sans-serif"}
 	t.Fonts.Mono = style.Font{Name: "mono", Value: "ui-monospace, SFMono-Regular, 'JetBrains Mono', Menlo, Consolas, monospace"}
-	// Tighter radii ladder (examples/site uses 4/6/10).
 	t.Radii.SM = style.Radius{Name: "sm", Value: 4}
 	t.Radii.MD = style.Radius{Name: "md", Value: 6}
 	t.Radii.LG = style.Radius{Name: "lg", Value: 10}
-	// Warm near-black surface ladder + amber accent (examples/site theme.go).
 	t.DarkColors = map[string]string{
 		"background":    "#090806",
 		"surface":       "#110F0D",
@@ -66,28 +43,22 @@ func demoTheme() style.Theme {
 		"code-surface":  "#1A1815",
 		"code-text":     "#F4F1ED",
 		"code-border":   "#2B2826",
-		// Translucent amber selection so highlighted text stays legible on dark.
-		"selection": "#FBB6364D",
+		"selection":     "#FBB6364D",
 	}
 	return t
 }
 
-// demoLanguages is the language picker's option set (mirrors the basic-languages
-// the frame bundles). Order is display order.
 var demoLanguages = []string{
 	"typescript", "javascript", "go", "python", "json",
 	"markdown", "html", "css", "sql", "yaml", "shell", "plaintext",
 }
 
-// demoExt maps a picker language to the filename extension the window chrome
-// shows (demo.<ext>). The chrome title follows the live language via syncUI.
 var demoExt = map[string]string{
 	"typescript": "ts", "javascript": "js", "go": "go", "python": "py",
 	"json": "json", "markdown": "md", "html": "html", "css": "css",
 	"sql": "sql", "yaml": "yaml", "shell": "sh", "plaintext": "txt",
 }
 
-// demoSamples is the code loaded by the "Load sample" control per language.
 var demoSamples = map[string]string{
 	"typescript": "interface User {\n  id: number;\n  name: string;\n  roles: string[];\n}\n\nexport function greet(u: User): string {\n  const admin = u.roles.includes(\"admin\");\n  return `Hello ${u.name}` + (admin ? \" (admin)\" : \"\");\n}\n",
 	"javascript": "const fib = (n) => (n < 2 ? n : fib(n - 1) + fib(n - 2));\nconsole.log([...Array(10)].map((_, i) => fib(i)));\n",
@@ -103,7 +74,6 @@ var demoSamples = map[string]string{
 	"plaintext":  "Plain text — no tokenizer.\nType anything here.\n",
 }
 
-// diffOriginal / diffModified feed the "Diff view" control.
 const diffOriginal = "function total(items) {\n  let sum = 0;\n  for (const it of items) sum += it.price;\n  return sum;\n}\n"
 const diffModified = "function total(items) {\n  return items\n    .filter((it) => it.inStock)\n    .reduce((sum, it) => sum + it.price, 0);\n}\n"
 
@@ -112,7 +82,6 @@ func (p *Plugin) renderDemo(r *http.Request) render.HTML {
 	docJSON, ok := p.LoadDoc(r.Context(), defaultDocID)
 	initLang := "typescript"
 	if !ok {
-		// No saved doc: seed a showcase sample so the editor is never blank.
 		b, _ := json.Marshal(savedDoc{Code: demoSamples["typescript"], Language: "typescript"})
 		docJSON = string(b)
 	} else if _, l := codeLanguageFromDoc(json.RawMessage(docJSON)); l != "" {
@@ -150,21 +119,6 @@ func (p *Plugin) renderDemo(r *http.Request) render.HTML {
 	).Replace(demoPage))
 }
 
-// demoPage is the self-contained HTML document served at DemoURL, on the
-// shared demo-page shell (docs/demo-page-design.md; class-for-class with
-// richtext's, datagrid's and mermaid's demos). It runs with NO UIHost: the
-// theme tokens are inlined in <style>, the mount marker holds the editor
-// iframe, and the host scripts are included directly — the generic platform
-// broker (pluginhost.js) first, then this instance's config.js, then the
-// adapter. The inline <script> (toggle + reconfigure bridge + submit guard)
-// is acceptable ON THIS DEMO PAGE ONLY — the broker/adapter and frame stay
-// CSP-clean and same-origin-script only.
-//
-// Placeholders are {{SCHEME}}, {{TOKENS}}, {{SAVE_URL}}, {{LANG_OPTIONS}},
-// {{INIT_LANG}}/{{INIT_EXT}}, {{SAMPLES}}, {{DIFF}}, {{MOUNT}}, {{BROKER}},
-// {{CONFIG}}, {{ADAPTER}}, {{VERSION}}, {{SHELL_CSS}}. It uses
-// strings.NewReplacer (NOT fmt.Sprintf) because the shell CSS carries literal
-// "%" characters (color-mix percentages) that Sprintf would misread.
 const demoPage = `<!doctype html>
 <html lang="en" data-color-scheme="{{SCHEME}}">
 <head>
@@ -415,99 +369,76 @@ const demoPage = `<!doctype html>
 </body>
 </html>`
 
-// demoShellCSS is the page chrome, kept class-for-class with richtext's demo
-// shell so the pages are visibly the same product, plus the toolbar and
-// settings-dialog styles this showcase needs. Token-driven throughout — the
-// theme toggle restyles everything, and the bridged tokens re-theme the
-// editor inside the frame.
-const demoShellCSS = `
-* { box-sizing: border-box; }
-:root { --demo-measure: 66rem; --demo-gutter: clamp(20px, 5vw, 32px); }
-body { margin: 0; font-family: var(--font-body, 'Inter', system-ui, sans-serif); background: var(--color-background, #F9FAFB); color: var(--color-text, #18181B); line-height: 1.6; -webkit-font-smoothing: antialiased; text-rendering: optimizeLegibility; }
-header { position: sticky; top: 0; z-index: 60; display: flex; align-items: center; justify-content: space-between; gap: var(--spacing-md, 8px); padding-block: clamp(12px, 3vw, 18px); padding-inline: max(var(--demo-gutter), calc((100% - var(--demo-measure)) / 2)); border-bottom: 1px solid var(--color-border, #E4E4E7); background: color-mix(in srgb, var(--color-background, #F9FAFB) 85%, transparent); backdrop-filter: blur(8px); }
-.brand { display: flex; align-items: center; gap: var(--spacing-md, 8px); min-width: 0; }
-.brand-mark { width: 24px; height: 24px; flex: none; border-radius: var(--radii-md, 8px); background: linear-gradient(135deg, var(--color-primary, #e0a040), color-mix(in srgb, var(--color-primary, #e0a040) 45%, var(--color-text))); box-shadow: 0 2px 8px color-mix(in srgb, var(--color-primary, #e0a040) 45%, transparent); }
-header h1 { font-size: var(--text-sm, .875rem); margin: 0; font-weight: 650; letter-spacing: -0.01em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.brand-dim { color: var(--color-text-subtle, #71717A); font-weight: 500; }
-nav { display: flex; align-items: center; gap: var(--spacing-sm, 4px); flex: none; }
-.navlink { font-size: var(--text-sm, .875rem); text-decoration: none; color: var(--color-text-muted, #52525B); padding: 6px 12px; border-radius: var(--radii-full, 9999px); line-height: 1.2; }
-.navlink:hover { color: var(--color-text, #18181B); background: var(--color-surface-soft, #F4F4F5); }
-.navlink.is-active { color: var(--color-text, #18181B); background: var(--color-surface-soft, #F4F4F5); font-weight: 600; }
-main { width: 100%; max-width: var(--demo-measure); margin: 0 auto; padding: clamp(32px, 5vw, 56px) var(--demo-gutter) var(--spacing-md, 8px); }
-.hero { margin: 0 0 clamp(28px, 4vw, 44px); }
-.hero h2 { font-size: clamp(2rem, 4vw, 2.75rem); line-height: 1.1; margin: 0 0 var(--spacing-lg, 16px); letter-spacing: -0.02em; font-weight: 700; max-width: 24ch; }
-.lead { color: var(--color-text-muted, #52525B); font-size: var(--text-lg, 1.125rem); max-width: 60ch; line-height: 1.7; margin: 0 0 var(--spacing-lg, 16px); }
-.badges { display: flex; flex-wrap: wrap; gap: var(--spacing-md, 8px); margin: 0; }
-.badge { font-size: var(--text-xs, .75rem); font-family: var(--font-mono, monospace); color: var(--color-text-muted, #52525B); border: 1px solid var(--color-border, #E4E4E7); border-radius: var(--radii-full, 9999px); padding: 4px 12px; background: var(--color-surface, #fff); }
-.badge-primary { color: var(--color-primary-fg, #fff); background: var(--color-primary, #e0a040); border-color: transparent; }
-.editor-card { border: 1px solid var(--color-border, #E4E4E7); border-radius: var(--radii-lg, 12px); overflow: hidden; background: var(--color-surface, #fff); box-shadow: var(--shadow-md, 0 4px 6px -1px rgba(0,0,0,.10), 0 2px 4px -1px rgba(0,0,0,.06)); }
-.editor-card iframe { display: block; }
-.editor-chrome { display: flex; align-items: center; gap: 7px; padding: var(--spacing-md, 8px) var(--spacing-lg, 16px); border-bottom: 1px solid var(--color-border, #E4E4E7); background: var(--color-surface-soft, #F4F4F5); }
-.dot { width: 10px; height: 10px; border-radius: 50%; opacity: .9; }
-.dot-r { background: #ff5f57; } .dot-y { background: #febc2e; } .dot-g { background: #28c840; }
-.editor-title { margin-left: var(--spacing-md, 8px); font-size: var(--text-xs, .75rem); font-family: var(--font-mono, monospace); color: var(--color-text-muted, #52525B); }
-.editor-mode { margin-left: auto; font-size: var(--text-xs, .75rem); color: var(--color-text-subtle, #71717A); border: 1px solid var(--color-border, #E4E4E7); border-radius: var(--radii-full, 9999px); padding: 2px 10px; }
-/* Toolbar: the affordance strip directly under the frame. */
-.toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: var(--spacing-md, 8px); margin: var(--spacing-lg, 16px) 2px 0; padding: var(--spacing-md, 8px) var(--spacing-lg, 16px); border: 1px solid var(--color-border, #E4E4E7); border-radius: var(--radii-lg, 12px); background: var(--color-surface, #fff); box-shadow: var(--shadow-sm, 0 1px 2px 0 rgba(0,0,0,.05)); }
-.ctl { display: inline-flex; align-items: center; gap: 6px; font-size: var(--text-xs, .75rem); color: var(--color-text-muted, #52525B); }
-.ctl select { font: inherit; font-size: var(--text-sm, .875rem); padding: 6px 10px; border: 1px solid var(--color-border, #E4E4E7); border-radius: var(--radii-md, 8px); background: var(--color-surface, #fff); color: var(--color-text, #18181B); }
-.sep { width: 1px; height: 22px; background: var(--color-border, #E4E4E7); }
-.ctl.font #font-val { min-width: 20px; text-align: center; font-variant-numeric: tabular-nums; color: var(--color-text, #18181B); }
-.under-editor { display: flex; align-items: center; justify-content: space-between; gap: var(--spacing-lg, 16px); flex-wrap: wrap; margin: var(--spacing-lg, 16px) 2px clamp(28px, 4vw, 40px); }
-.under-editor p { margin: 0; }
-.hints.hints-touch { display: none; }
-@media (pointer: coarse) { .hints.hints-fine { display: none; } .hints.hints-touch { display: flex; } }
-.hints { display: flex; flex-wrap: wrap; gap: var(--spacing-lg, 16px); color: var(--color-text-muted, #52525B); font-size: var(--text-xs, .75rem); }
-.hint { display: inline-flex; align-items: center; gap: 5px; }
-kbd { font-family: var(--font-mono, monospace); font-size: var(--text-xs, .75rem); border: 1px solid var(--color-border, #E4E4E7); border-bottom-width: 2px; border-radius: var(--radii-sm, 4px); padding: 1px 6px; background: var(--color-surface, #fff); color: var(--color-text, #18181B); }
-.fui-btn { font: inherit; font-size: var(--text-sm, .875rem); font-weight: 500; padding: 8px 16px; border: 1px solid var(--color-border, #E4E4E7); border-radius: var(--radii-md, 8px); background: var(--color-surface, #fff); color: var(--color-text, #18181B); cursor: pointer; line-height: 1.2; transition: background 150ms ease, border-color 150ms ease; }
-.fui-btn:hover { background: var(--color-surface-soft, #F4F4F5); border-color: var(--color-border-strong, #A1A1AA); }
-.fui-btn-primary { background: var(--color-primary, #e0a040); color: var(--color-primary-fg, #fff); border-color: transparent; font-weight: 600; }
-.fui-btn-primary:hover { filter: brightness(1.08); background: var(--color-primary, #e0a040); border-color: transparent; }
-.fui-btn.sq { padding: 6px 9px; }
-/* Toggled controls: the amber accent, tinted not filled, so the strip stays calm. */
-.fui-btn.toggle.active, .fui-btn.toggle[aria-pressed="true"] { background: color-mix(in srgb, var(--color-primary, #e0a040) 14%, var(--color-surface, #fff)); border-color: var(--color-primary, #e0a040); color: var(--color-text, #18181B); font-weight: 600; }
-.save-row { display: flex; align-items: center; gap: var(--spacing-lg, 16px); }
-.save-status { font-size: var(--text-sm, .875rem); color: var(--color-text-muted, #52525B); }
-.save-status.is-err { color: var(--color-danger, #d1242f); }
-.grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: var(--spacing-lg, 16px); margin: var(--spacing-sm, 4px) 0 clamp(32px, 5vw, 48px); }
-.card { border: 1px solid var(--color-border, #E4E4E7); border-radius: var(--radii-lg, 12px); padding: var(--spacing-xl, 24px); background: var(--color-surface, #fff); box-shadow: var(--shadow-sm, 0 1px 2px 0 rgba(0,0,0,.05)); }
-.card h3 { margin: 0 0 var(--spacing-md, 8px); font-size: var(--text-base, 1rem); font-weight: 650; }
-.card p { margin: 0; font-size: var(--text-sm, .875rem); color: var(--color-text-muted, #52525B); line-height: 1.6; }
-.card a { color: var(--color-primary, #e0a040); }
-code { font-family: var(--font-mono, monospace); font-size: .92em; background: var(--color-surface-soft, #F4F4F5); padding: 1px .35em; border-radius: var(--radii-sm, 4px); }
-footer { border-top: 1px solid var(--color-border, #E4E4E7); margin-top: var(--spacing-md, 8px); }
-footer p { max-width: var(--demo-measure); margin: 0 auto; padding: var(--spacing-xl, 24px) var(--demo-gutter); font-size: var(--text-xs, .75rem); color: var(--color-text-subtle, #71717A); }
-footer a { color: var(--color-text-muted, #52525B); }
-/* Tooltips */
-[data-tip] { position: relative; }
-[data-tip]:hover::after, [data-tip]:focus-visible::after {
-  content: attr(data-tip); position: absolute; left: 50%; top: calc(100% + 8px); transform: translateX(-50%);
-  white-space: nowrap; background: var(--color-text, #18181B); color: var(--color-background, #F9FAFB); font-size: 11px;
-  padding: 5px 8px; border-radius: var(--radii-md, 6px); pointer-events: none; z-index: 50; box-shadow: 0 4px 14px rgba(0,0,0,.25); }
-/* Settings modal */
-.modal-backdrop { display: none; position: fixed; inset: 0; background: rgba(0,0,0,.45); z-index: 60; align-items: center; justify-content: center; padding: 20px; }
-.modal-backdrop.open { display: flex; }
-.modal { width: min(520px, 100%); background: var(--color-surface, #fff); border: 1px solid var(--color-border, #E4E4E7); border-radius: var(--radii-lg, 14px); padding: 18px; box-shadow: 0 20px 60px rgba(0,0,0,.35); }
-.modal-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 8px; }
-.modal-head strong { font-size: 15px; }
-.modal .muted { color: var(--color-text-muted, #52525B); font-size: 13px; margin: 0 0 10px; }
-.settings-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px 18px; margin: 6px 0 4px; }
-.srow { display: flex; align-items: center; justify-content: space-between; gap: 10px; font-size: 14px; }
-.srow.switch { justify-content: flex-start; cursor: pointer; }
-.srow.switch input { width: 16px; height: 16px; accent-color: var(--color-primary, #e0a040); cursor: pointer; }
-.srow select, .srow input[type=number] { font: inherit; font-size: 13px; padding: 5px 8px; border: 1px solid var(--color-border, #E4E4E7); border-radius: var(--radii-md, 8px); background: var(--color-surface, #fff); color: var(--color-text, #18181B); }
-.srow input[type=number] { width: 72px; }
-#cfg-json { margin: 0; padding: 12px; border-radius: var(--radii-md, 10px); background: var(--color-surface-soft, #F4F4F5); border: 1px solid var(--color-border, #E4E4E7); font-family: var(--font-mono, monospace); font-size: 12px; line-height: 1.5; overflow: auto; max-height: 300px; }
-.modal-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 14px; }
-@media (max-width: 560px) {
-  header { flex-wrap: wrap; }
-  .navlink { padding: 6px 10px; }
-  .under-editor { justify-content: center; }
-  .settings-grid { grid-template-columns: 1fr; }
-  /* Keep the editor usable on a phone: shorter frame, the page still resolves
-     with the strip and cards stacked below. !important is required — the
-     broker pins the iframe height with an inline style. */
-  .editor-card iframe { height: 420px !important; }
-}
-`
+const demoShellCSS = `*{box-sizing:border-box;}
+:root{--demo-measure:66rem;--demo-gutter:clamp(20px,5vw,32px);}
+body{margin:0;font-family:var(--font-body,'Inter',system-ui,sans-serif);background:var(--color-background,#F9FAFB);color:var(--color-text,#18181B);line-height:1.6;-webkit-font-smoothing:antialiased;text-rendering:optimizeLegibility;}
+header{position:sticky;top:0;z-index:60;display:flex;align-items:center;justify-content:space-between;gap:var(--spacing-md,8px);padding-block:clamp(12px,3vw,18px);padding-inline:max(var(--demo-gutter),calc((100% - var(--demo-measure)) / 2));border-bottom:1px solid var(--color-border,#E4E4E7);background:color-mix(in srgb,var(--color-background,#F9FAFB) 85%,transparent);backdrop-filter:blur(8px);}
+.brand{display:flex;align-items:center;gap:var(--spacing-md,8px);min-width:0;}
+.brand-mark{width:24px;height:24px;flex:none;border-radius:var(--radii-md,8px);background:linear-gradient(135deg,var(--color-primary,#e0a040),color-mix(in srgb,var(--color-primary,#e0a040) 45%,var(--color-text)));box-shadow:0 2px 8px color-mix(in srgb,var(--color-primary,#e0a040) 45%,transparent);}
+header h1{font-size:var(--text-sm,.875rem);margin:0;font-weight:650;letter-spacing:-0.01em;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
+.brand-dim{color:var(--color-text-subtle,#71717A);font-weight:500;}
+nav{display:flex;align-items:center;gap:var(--spacing-sm,4px);flex:none;}
+.navlink{font-size:var(--text-sm,.875rem);text-decoration:none;color:var(--color-text-muted,#52525B);padding:6px 12px;border-radius:var(--radii-full,9999px);line-height:1.2;}
+.navlink:hover{color:var(--color-text,#18181B);background:var(--color-surface-soft,#F4F4F5);}
+.navlink.is-active{color:var(--color-text,#18181B);background:var(--color-surface-soft,#F4F4F5);font-weight:600;}
+main{width:100%;max-width:var(--demo-measure);margin:0 auto;padding:clamp(32px,5vw,56px) var(--demo-gutter) var(--spacing-md,8px);}
+.hero{margin:0 0 clamp(28px,4vw,44px);}
+.hero h2{font-size:clamp(2rem,4vw,2.75rem);line-height:1.1;margin:0 0 var(--spacing-lg,16px);letter-spacing:-0.02em;font-weight:700;max-width:24ch;}
+.lead{color:var(--color-text-muted,#52525B);font-size:var(--text-lg,1.125rem);max-width:60ch;line-height:1.7;margin:0 0 var(--spacing-lg,16px);}
+.badges{display:flex;flex-wrap:wrap;gap:var(--spacing-md,8px);margin:0;}
+.badge{font-size:var(--text-xs,.75rem);font-family:var(--font-mono,monospace);color:var(--color-text-muted,#52525B);border:1px solid var(--color-border,#E4E4E7);border-radius:var(--radii-full,9999px);padding:4px 12px;background:var(--color-surface,#fff);}
+.badge-primary{color:var(--color-primary-fg,#fff);background:var(--color-primary,#e0a040);border-color:transparent;}
+.editor-card{border:1px solid var(--color-border,#E4E4E7);border-radius:var(--radii-lg,12px);overflow:hidden;background:var(--color-surface,#fff);box-shadow:var(--shadow-md,0 4px 6px -1px rgba(0,0,0,.10),0 2px 4px -1px rgba(0,0,0,.06));}
+.editor-card iframe{display:block;}
+.editor-chrome{display:flex;align-items:center;gap:7px;padding:var(--spacing-md,8px) var(--spacing-lg,16px);border-bottom:1px solid var(--color-border,#E4E4E7);background:var(--color-surface-soft,#F4F4F5);}
+.dot{width:10px;height:10px;border-radius:50%;opacity:.9;}
+.dot-r{background:#ff5f57;}.dot-y{background:#febc2e;}.dot-g{background:#28c840;}
+.editor-title{margin-left:var(--spacing-md,8px);font-size:var(--text-xs,.75rem);font-family:var(--font-mono,monospace);color:var(--color-text-muted,#52525B);}
+.editor-mode{margin-left:auto;font-size:var(--text-xs,.75rem);color:var(--color-text-subtle,#71717A);border:1px solid var(--color-border,#E4E4E7);border-radius:var(--radii-full,9999px);padding:2px 10px;}
+.toolbar{display:flex;flex-wrap:wrap;align-items:center;gap:var(--spacing-md,8px);margin:var(--spacing-lg,16px) 2px 0;padding:var(--spacing-md,8px) var(--spacing-lg,16px);border:1px solid var(--color-border,#E4E4E7);border-radius:var(--radii-lg,12px);background:var(--color-surface,#fff);box-shadow:var(--shadow-sm,0 1px 2px 0 rgba(0,0,0,.05));}
+.ctl{display:inline-flex;align-items:center;gap:6px;font-size:var(--text-xs,.75rem);color:var(--color-text-muted,#52525B);}
+.ctl select{font:inherit;font-size:var(--text-sm,.875rem);padding:6px 10px;border:1px solid var(--color-border,#E4E4E7);border-radius:var(--radii-md,8px);background:var(--color-surface,#fff);color:var(--color-text,#18181B);}
+.sep{width:1px;height:22px;background:var(--color-border,#E4E4E7);}
+.ctl.font #font-val{min-width:20px;text-align:center;font-variant-numeric:tabular-nums;color:var(--color-text,#18181B);}
+.under-editor{display:flex;align-items:center;justify-content:space-between;gap:var(--spacing-lg,16px);flex-wrap:wrap;margin:var(--spacing-lg,16px) 2px clamp(28px,4vw,40px);}
+.under-editor p{margin:0;}
+.hints.hints-touch{display:none;}
+@media (pointer:coarse){.hints.hints-fine{display:none;}.hints.hints-touch{display:flex;}}
+.hints{display:flex;flex-wrap:wrap;gap:var(--spacing-lg,16px);color:var(--color-text-muted,#52525B);font-size:var(--text-xs,.75rem);}
+.hint{display:inline-flex;align-items:center;gap:5px;}
+kbd{font-family:var(--font-mono,monospace);font-size:var(--text-xs,.75rem);border:1px solid var(--color-border,#E4E4E7);border-bottom-width:2px;border-radius:var(--radii-sm,4px);padding:1px 6px;background:var(--color-surface,#fff);color:var(--color-text,#18181B);}
+.fui-btn{font:inherit;font-size:var(--text-sm,.875rem);font-weight:500;padding:8px 16px;border:1px solid var(--color-border,#E4E4E7);border-radius:var(--radii-md,8px);background:var(--color-surface,#fff);color:var(--color-text,#18181B);cursor:pointer;line-height:1.2;transition:background 150ms ease,border-color 150ms ease;}
+.fui-btn:hover{background:var(--color-surface-soft,#F4F4F5);border-color:var(--color-border-strong,#A1A1AA);}
+.fui-btn-primary{background:var(--color-primary,#e0a040);color:var(--color-primary-fg,#fff);border-color:transparent;font-weight:600;}
+.fui-btn-primary:hover{filter:brightness(1.08);background:var(--color-primary,#e0a040);border-color:transparent;}
+.fui-btn.sq{padding:6px 9px;}
+.fui-btn.toggle.active,.fui-btn.toggle[aria-pressed="true"]{background:color-mix(in srgb,var(--color-primary,#e0a040) 14%,var(--color-surface,#fff));border-color:var(--color-primary,#e0a040);color:var(--color-text,#18181B);font-weight:600;}
+.save-row{display:flex;align-items:center;gap:var(--spacing-lg,16px);}
+.save-status{font-size:var(--text-sm,.875rem);color:var(--color-text-muted,#52525B);}
+.save-status.is-err{color:var(--color-danger,#d1242f);}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:var(--spacing-lg,16px);margin:var(--spacing-sm,4px) 0 clamp(32px,5vw,48px);}
+.card{border:1px solid var(--color-border,#E4E4E7);border-radius:var(--radii-lg,12px);padding:var(--spacing-xl,24px);background:var(--color-surface,#fff);box-shadow:var(--shadow-sm,0 1px 2px 0 rgba(0,0,0,.05));}
+.card h3{margin:0 0 var(--spacing-md,8px);font-size:var(--text-base,1rem);font-weight:650;}
+.card p{margin:0;font-size:var(--text-sm,.875rem);color:var(--color-text-muted,#52525B);line-height:1.6;}
+.card a{color:var(--color-primary,#e0a040);}
+code{font-family:var(--font-mono,monospace);font-size:.92em;background:var(--color-surface-soft,#F4F4F5);padding:1px .35em;border-radius:var(--radii-sm,4px);}
+footer{border-top:1px solid var(--color-border,#E4E4E7);margin-top:var(--spacing-md,8px);}
+footer p{max-width:var(--demo-measure);margin:0 auto;padding:var(--spacing-xl,24px) var(--demo-gutter);font-size:var(--text-xs,.75rem);color:var(--color-text-subtle,#71717A);}
+footer a{color:var(--color-text-muted,#52525B);}
+[data-tip]{position:relative;}
+[data-tip]:hover::after,[data-tip]:focus-visible::after{content:attr(data-tip);position:absolute;left:50%;top:calc(100% + 8px);transform:translateX(-50%);white-space:nowrap;background:var(--color-text,#18181B);color:var(--color-background,#F9FAFB);font-size:11px;padding:5px 8px;border-radius:var(--radii-md,6px);pointer-events:none;z-index:50;box-shadow:0 4px 14px rgba(0,0,0,.25);}
+.modal-backdrop{display:none;position:fixed;inset:0;background:rgba(0,0,0,.45);z-index:60;align-items:center;justify-content:center;padding:20px;}
+.modal-backdrop.open{display:flex;}
+.modal{width:min(520px,100%);background:var(--color-surface,#fff);border:1px solid var(--color-border,#E4E4E7);border-radius:var(--radii-lg,14px);padding:18px;box-shadow:0 20px 60px rgba(0,0,0,.35);}
+.modal-head{display:flex;align-items:center;justify-content:space-between;margin-bottom:8px;}
+.modal-head strong{font-size:15px;}
+.modal .muted{color:var(--color-text-muted,#52525B);font-size:13px;margin:0 0 10px;}
+.settings-grid{display:grid;grid-template-columns:1fr 1fr;gap:10px 18px;margin:6px 0 4px;}
+.srow{display:flex;align-items:center;justify-content:space-between;gap:10px;font-size:14px;}
+.srow.switch{justify-content:flex-start;cursor:pointer;}
+.srow.switch input{width:16px;height:16px;accent-color:var(--color-primary,#e0a040);cursor:pointer;}
+.srow select,.srow input[type=number]{font:inherit;font-size:13px;padding:5px 8px;border:1px solid var(--color-border,#E4E4E7);border-radius:var(--radii-md,8px);background:var(--color-surface,#fff);color:var(--color-text,#18181B);}
+.srow input[type=number]{width:72px;}
+#cfg-json{margin:0;padding:12px;border-radius:var(--radii-md,10px);background:var(--color-surface-soft,#F4F4F5);border:1px solid var(--color-border,#E4E4E7);font-family:var(--font-mono,monospace);font-size:12px;line-height:1.5;overflow:auto;max-height:300px;}
+.modal-actions{display:flex;justify-content:flex-end;gap:8px;margin-top:14px;}
+@media (max-width:560px){header{flex-wrap:wrap;}.navlink{padding:6px 10px;}.under-editor{justify-content:center;}.settings-grid{grid-template-columns:1fr;}.editor-card iframe{height:420px !important;}}`

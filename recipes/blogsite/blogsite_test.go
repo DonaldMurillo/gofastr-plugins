@@ -1,10 +1,5 @@
 package main
 
-// End-to-end-ish HTTP tests: boot the real app over httptest and walk it the
-// way a reader (and a crawler) does. These are the tests that would catch a
-// route that stopped being registered, a feed that stopped excluding drafts, or
-// a 404 that quietly became a 200.
-
 import (
 	"encoding/json"
 	"encoding/xml"
@@ -15,18 +10,27 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"testing"
+	"testing/fstest"
+	"time"
 )
 
-func embeddedContent(t *testing.T) fs.FS {
+var loadClock = time.Date(2026, 7, 28, 0, 0, 0, 0, time.UTC)
+
+func loadTestSite(t *testing.T) *Site {
 	t.Helper()
 	sub, err := fs.Sub(contentFS, "content")
 	if err != nil {
 		t.Fatalf("fs.Sub: %v", err)
 	}
-	return sub
+	site, err := Load(sub, loadClock)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	return site
 }
 
 func startServer(t *testing.T) (*httptest.Server, *Site) {
@@ -40,8 +44,7 @@ func startServer(t *testing.T) (*httptest.Server, *Site) {
 	return srv, site
 }
 
-// get fetches path and returns the status and body.
-func get(t *testing.T, srv *httptest.Server, path string) (int, string) {
+func get(t *testing.T, srv *httptest.Server, path string) (int, string, http.Header) {
 	t.Helper()
 	resp, err := srv.Client().Get(srv.URL + path)
 	if err != nil {
@@ -50,16 +53,14 @@ func get(t *testing.T, srv *httptest.Server, path string) (int, string) {
 	defer resp.Body.Close()
 	body, err := io.ReadAll(resp.Body)
 	if err != nil {
-		t.Fatalf("GET %s: reading body: %v", path, err)
+		t.Fatalf("GET %s: %v", path, err)
 	}
-	return resp.StatusCode, string(body)
+	return resp.StatusCode, string(body), resp.Header
 }
 
 func TestEveryPublicRouteRenders(t *testing.T) {
 	srv, site := startServer(t)
-
-	paths := []string{"/", "/tags", "/archive", "/search", "/search?q=markdown",
-		"/feed.xml", "/feed.json", "/sitemap.xml", "/robots.txt"}
+	paths := []string{"/", "/tags", "/archive", "/search", "/search?q=markdown", "/feed.xml", "/feed.json", "/sitemap.xml", "/robots.txt"}
 	for _, p := range site.Posts {
 		paths = append(paths, "/posts/"+p.Slug)
 	}
@@ -72,15 +73,10 @@ func TestEveryPublicRouteRenders(t *testing.T) {
 	if len(site.Posts) > postsPerPage {
 		paths = append(paths, "/page/2")
 	}
-
 	for _, path := range paths {
 		t.Run(path, func(t *testing.T) {
-			status, body := get(t, srv, path)
-			if status != http.StatusOK {
-				t.Fatalf("status = %d, want 200", status)
-			}
-			if strings.TrimSpace(body) == "" {
-				t.Fatal("empty body")
+			if status, body, _ := get(t, srv, path); status != http.StatusOK || strings.TrimSpace(body) == "" {
+				t.Fatalf("GET %s = %d (empty=%v)", path, status, strings.TrimSpace(body) == "")
 			}
 		})
 	}
@@ -92,84 +88,45 @@ func TestPostPageRendersTitleBodyAndNavigation(t *testing.T) {
 	if !ok {
 		t.Fatal("fixture post missing")
 	}
-
-	status, body := get(t, srv, "/posts/"+post.Slug)
+	status, body, _ := get(t, srv, "/posts/"+post.Slug)
 	if status != http.StatusOK {
 		t.Fatalf("status = %d", status)
 	}
-
-	for _, want := range []string{
-		post.Title,
-		"Frontmatter is the",           // body prose
-		"<table",                       // the post's markdown table rendered
-		"/tags/" + TagSlug("markdown"), // tag chip links out
-	} {
+	for _, want := range []string{post.Title, "Frontmatter is the", "<table", "/tags/" + TagSlug("markdown")} {
 		if !strings.Contains(body, want) {
-			t.Errorf("post page missing %q", want)
+			t.Errorf("missing %q", want)
 		}
 	}
-
-	// The prev/next pager must point at the real chronological neighbours.
 	if post.Prev != nil && !strings.Contains(body, "/posts/"+post.Prev.Slug) {
-		t.Errorf("missing link to previous post %s", post.Prev.Slug)
+		t.Errorf("missing prev link %s", post.Prev.Slug)
 	}
 	if post.Next != nil && !strings.Contains(body, "/posts/"+post.Next.Slug) {
-		t.Errorf("missing link to next post %s", post.Next.Slug)
+		t.Errorf("missing next link %s", post.Next.Slug)
 	}
 }
 
-// Code fences must reach the reader as highlighted code blocks rather than as
-// literal backticks — the whole reason bodies are pre-rendered through
-// ui.Markdown instead of being handed over as raw text.
 func TestCodeBlocksAreRendered(t *testing.T) {
 	srv, _ := startServer(t)
-	_, body := get(t, srv, "/posts/one-binary-no-assets")
-
-	if strings.Contains(body, "```go") {
-		t.Error("a literal ``` fence reached the page; the markdown was not rendered")
-	}
-	if !strings.Contains(body, "<pre") {
-		t.Error("no <pre> element; the fenced block did not become a code block")
-	}
-	if !strings.Contains(body, "go:embed content") {
-		t.Error("the code block's contents are missing")
+	_, body, _ := get(t, srv, "/posts/one-binary-no-assets")
+	if strings.Contains(body, "```go") || !strings.Contains(body, "<pre") || !strings.Contains(body, "go:embed content") {
+		t.Error("code block rendering failed")
 	}
 }
 
-// Raw HTML in a source file must render as text. core/markdown escapes rather
-// than passing through, and this is the test that says so out loud.
 func TestSourceHTMLIsEscaped(t *testing.T) {
 	srv, _ := startServer(t)
-	_, body := get(t, srv, "/posts/markdown-subset")
-
-	if !strings.Contains(body, "&lt;div&gt;") {
-		t.Error("the post's literal <div> was not escaped into the output")
+	if _, body, _ := get(t, srv, "/posts/markdown-subset"); !strings.Contains(body, "&lt;div&gt;") {
+		t.Error("literal <div> was not escaped")
 	}
 }
 
 func TestUnknownPathsReturn404(t *testing.T) {
 	srv, _ := startServer(t)
-
-	for _, path := range []string{
-		"/posts/does-not-exist",
-		"/posts/tags-are-just-strings", // a draft — hidden means unreachable
-		"/posts/scheduled-for-later",   // scheduled, likewise
-		"/tags/not-a-tag",
-		"/page/99",
-		"/nope",
-	} {
+	for _, path := range []string{"/posts/does-not-exist", "/posts/tags-are-just-strings", "/posts/scheduled-for-later", "/tags/not-a-tag", "/page/99", "/nope"} {
 		t.Run(path, func(t *testing.T) {
-			status, body := get(t, srv, path)
-			if status != http.StatusNotFound {
-				t.Fatalf("status = %d, want 404", status)
-			}
-			// The 404 renders through the site's own chrome, so it should
-			// carry the recovery links rather than a bare browser error.
-			if !strings.Contains(body, "404") {
-				t.Error("404 body does not say so")
-			}
-			if !strings.Contains(body, "Back to posts") {
-				t.Error("404 body is missing the recovery action")
+			status, body, _ := get(t, srv, path)
+			if status != http.StatusNotFound || !strings.Contains(body, "404") || !strings.Contains(body, "Back to posts") {
+				t.Fatalf("%s = %d", path, status)
 			}
 		})
 	}
@@ -177,107 +134,56 @@ func TestUnknownPathsReturn404(t *testing.T) {
 
 func TestSearchPage(t *testing.T) {
 	srv, _ := startServer(t)
-
-	t.Run("hit", func(t *testing.T) {
-		_, body := get(t, srv, "/search?q=frontmatter")
-		if !strings.Contains(body, "Frontmatter reference") {
-			t.Error("expected the frontmatter post in the results")
-		}
-	})
-	t.Run("miss", func(t *testing.T) {
-		_, body := get(t, srv, "/search?q=zzzznotarealword")
-		if !strings.Contains(body, "No matches") {
-			t.Error("expected the empty state")
-		}
-	})
-	t.Run("blank", func(t *testing.T) {
-		status, body := get(t, srv, "/search")
-		if status != http.StatusOK {
-			t.Fatalf("status = %d", status)
-		}
-		if !strings.Contains(body, "Type a query") {
-			t.Error("expected the prompt for an empty query")
-		}
-	})
-	t.Run("drafts stay out", func(t *testing.T) {
-		_, body := get(t, srv, "/search?q=Tags+are+just+strings")
-		if strings.Contains(body, "/posts/tags-are-just-strings") {
-			t.Error("a draft turned up in search results")
-		}
-	})
+	for _, tc := range []struct {
+		name, path, sub string
+		want            bool
+	}{
+		{"hit", "/search?q=frontmatter", "Frontmatter reference", true},
+		{"miss", "/search?q=zzzznotarealword", "No matches", true},
+		{"blank", "/search", "Type a query", true},
+		{"drafts stay out", "/search?q=Tags+are+just+strings", "/posts/tags-are-just-strings", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if status, body, _ := get(t, srv, tc.path); status != http.StatusOK || strings.Contains(body, tc.sub) != tc.want {
+				t.Errorf("%s: status=%d contains(%q)=%v want %v", tc.name, status, tc.sub, !tc.want, tc.want)
+			}
+		})
+	}
 }
-
-// ─── Feeds ───────────────────────────────────────────────────────────
 
 func TestRSSFeed(t *testing.T) {
 	srv, site := startServer(t)
-
-	resp, err := srv.Client().Get(srv.URL + "/feed.xml")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer resp.Body.Close()
-	if ct := resp.Header.Get("Content-Type"); !strings.HasPrefix(ct, "application/rss+xml") {
+	_, raw, hdr := get(t, srv, "/feed.xml")
+	if ct := hdr.Get("Content-Type"); !strings.HasPrefix(ct, "application/rss+xml") {
 		t.Errorf("Content-Type = %q", ct)
 	}
-
-	raw, err := io.ReadAll(resp.Body)
-	if err != nil {
-		t.Fatal(err)
-	}
 	var feed rssFeed
-	if err := xml.Unmarshal(raw, &feed); err != nil {
-		t.Fatalf("feed is not well-formed XML: %v", err)
+	if err := xml.Unmarshal([]byte(raw), &feed); err != nil {
+		t.Fatalf("bad XML: %v", err)
 	}
-
-	if got, want := len(feed.Channel.Items), len(site.Posts); got != want {
-		t.Errorf("feed has %d items, want %d (one per published post)", got, want)
-	}
-	// Asserted against the raw bytes rather than the decoded struct:
-	// encoding/xml matches elements by namespace URI, not by the literal
-	// "atom:" prefix, so it never populates a field tagged `xml:"atom:link"`
-	// even though the element is right there in the output.
-	if !strings.Contains(string(raw), `rel="self"`) {
-		t.Error("missing the atom:link self-reference validators ask for")
+	if len(feed.Channel.Items) != len(site.Posts) || !strings.Contains(raw, `rel="self"`) {
+		t.Errorf("items=%d/%d self=%v", len(feed.Channel.Items), len(site.Posts), strings.Contains(raw, `rel="self"`))
 	}
 	for _, item := range feed.Channel.Items {
-		if item.Title == "" || item.Link == "" || item.PubDate == "" {
-			t.Errorf("incomplete item: %+v", item)
+		if item.Title == "" || item.PubDate == "" || (!strings.HasPrefix(item.Link, "http://") && !strings.HasPrefix(item.Link, "https://")) ||
+			!item.GUID.IsPermaLink || item.GUID.Value != item.Link {
+			t.Errorf("bad item: %+v", item)
 		}
-		// Absolute links, or a reader cannot resolve them.
-		if !strings.HasPrefix(item.Link, "http://") && !strings.HasPrefix(item.Link, "https://") {
-			t.Errorf("item link %q is not absolute", item.Link)
-		}
-		if !item.GUID.IsPermaLink || item.GUID.Value != item.Link {
-			t.Errorf("guid %+v does not match the permalink %q", item.GUID, item.Link)
-		}
-	}
-	for _, item := range feed.Channel.Items {
-		if strings.Contains(item.Link, "tags-are-just-strings") ||
-			strings.Contains(item.Link, "scheduled-for-later") {
-			t.Errorf("a hidden post reached the feed: %s", item.Link)
+		if strings.Contains(item.Link, "tags-are-just-strings") || strings.Contains(item.Link, "scheduled-for-later") {
+			t.Errorf("hidden post in feed: %s", item.Link)
 		}
 	}
 }
 
 func TestJSONFeed(t *testing.T) {
 	srv, site := startServer(t)
-
-	resp, err := srv.Client().Get(srv.URL + "/feed.json")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer resp.Body.Close()
-
+	_, raw, _ := get(t, srv, "/feed.json")
 	var feed jsonFeed
-	if err := json.NewDecoder(resp.Body).Decode(&feed); err != nil {
-		t.Fatalf("feed is not valid JSON: %v", err)
+	if err := json.Unmarshal([]byte(raw), &feed); err != nil {
+		t.Fatalf("bad JSON: %v", err)
 	}
-	if feed.Version != "https://jsonfeed.org/version/1.1" {
-		t.Errorf("version = %q", feed.Version)
-	}
-	if got, want := len(feed.Items), len(site.Posts); got != want {
-		t.Errorf("%d items, want %d", got, want)
+	if feed.Version != "https://jsonfeed.org/version/1.1" || len(feed.Items) != len(site.Posts) {
+		t.Errorf("version=%q items=%d/%d", feed.Version, len(feed.Items), len(site.Posts))
 	}
 	for _, item := range feed.Items {
 		if item.ID == "" || item.URL == "" || item.DatePublished == "" {
@@ -286,131 +192,76 @@ func TestJSONFeed(t *testing.T) {
 	}
 }
 
-// The sitemap comes from the route table rather than a hand-kept list, so this
-// asserts the derivation actually covers the corpus and excludes what it should.
 func TestSitemapCoversPublishedRoutes(t *testing.T) {
 	srv, site := startServer(t)
-	_, body := get(t, srv, "/sitemap.xml")
-
+	_, body, _ := get(t, srv, "/sitemap.xml")
 	for _, p := range site.Posts {
 		if !strings.Contains(body, "/posts/"+p.Slug) {
-			t.Errorf("sitemap is missing /posts/%s", p.Slug)
+			t.Errorf("missing /posts/%s", p.Slug)
 		}
 	}
 	for _, tag := range site.Tags {
 		if !strings.Contains(body, "/tags/"+tag.Slug) {
-			t.Errorf("sitemap is missing /tags/%s", tag.Slug)
+			t.Errorf("missing /tags/%s", tag.Slug)
 		}
 	}
 	for _, hidden := range []string{"tags-are-just-strings", "scheduled-for-later"} {
 		if strings.Contains(body, hidden) {
-			t.Errorf("sitemap lists the hidden post %s", hidden)
+			t.Errorf("sitemap lists hidden %s", hidden)
 		}
 	}
-	// Compare whole paths. A substring check trips over the legitimately
-	// listed /posts/search-without-an-index and /tags/search, both of which
-	// end in "/search".
-	for _, loc := range sitemapPaths(t, body) {
-		if loc == "/search" {
-			t.Error("sitemap lists /search, which was supposed to be excluded")
-		}
-	}
-}
-
-// sitemapPaths decodes the sitemap and returns each <loc> as a path, so
-// assertions can compare whole paths instead of substrings.
-func sitemapPaths(t *testing.T, body string) []string {
-	t.Helper()
 	var doc struct {
 		URLs []struct {
 			Loc string `xml:"loc"`
 		} `xml:"url"`
 	}
-	if err := xml.Unmarshal([]byte(body), &doc); err != nil {
-		t.Fatalf("sitemap is not well-formed XML: %v", err)
+	if err := xml.Unmarshal([]byte(body), &doc); err != nil || len(doc.URLs) == 0 {
+		t.Fatalf("sitemap XML: err=%v urls=%d", err, len(doc.URLs))
 	}
-	if len(doc.URLs) == 0 {
-		t.Fatal("sitemap has no <url> entries")
-	}
-	paths := make([]string, 0, len(doc.URLs))
 	for _, u := range doc.URLs {
 		parsed, err := url.Parse(u.Loc)
-		if err != nil {
-			t.Fatalf("sitemap loc %q is not a URL: %v", u.Loc, err)
+		if err != nil || !parsed.IsAbs() {
+			t.Errorf("bad loc %q: %v", u.Loc, err)
 		}
-		if !parsed.IsAbs() {
-			t.Errorf("sitemap loc %q is not absolute; crawlers require absolute URLs", u.Loc)
+		if parsed != nil && parsed.Path == "/search" {
+			t.Error("sitemap lists /search")
 		}
-		paths = append(paths, parsed.Path)
 	}
-	return paths
 }
 
 func TestRobotsDisallowsSearch(t *testing.T) {
 	srv, _ := startServer(t)
-	status, body := get(t, srv, "/robots.txt")
-	if status != http.StatusOK {
-		t.Fatalf("status = %d", status)
-	}
-	if !strings.Contains(body, "Disallow: /search") {
-		t.Errorf("robots.txt does not disallow /search:\n%s", body)
-	}
-	if !strings.Contains(body, "Sitemap:") {
-		t.Errorf("robots.txt does not point at the sitemap:\n%s", body)
+	if status, body, _ := get(t, srv, "/robots.txt"); status != http.StatusOK || !strings.Contains(body, "Disallow: /search") || !strings.Contains(body, "Sitemap:") {
+		t.Errorf("bad robots.txt (%d): %s", status, body)
 	}
 }
 
-// SITE_URL is unset in tests, so the feed falls back to the request Host. This
-// pins that fallback: without it the feed would emit relative links, which no
-// reader can resolve.
 func TestFeedLinksUseRequestHost(t *testing.T) {
 	srv, _ := startServer(t)
-	_, body := get(t, srv, "/feed.xml")
-
-	host := strings.TrimPrefix(srv.URL, "http://")
-	if !strings.Contains(body, "http://"+host+"/posts/") {
-		t.Errorf("feed links do not use the request host %q", host)
+	_, body, _ := get(t, srv, "/feed.xml")
+	if !strings.Contains(body, srv.URL+"/posts/") {
+		t.Errorf("feed links do not use %s", srv.URL)
 	}
 }
 
 func TestPaginationLinksChain(t *testing.T) {
 	srv, site := startServer(t)
-	totalPages := (len(site.Posts) + postsPerPage - 1) / postsPerPage
-	if totalPages < 2 {
-		t.Skip("corpus is a single page; nothing to chain")
+	if (len(site.Posts)+postsPerPage-1)/postsPerPage < 2 {
+		t.Skip("single page corpus")
 	}
-
-	_, first := get(t, srv, "/")
-	if !strings.Contains(first, "/page/2") {
-		t.Error("page 1 does not link to page 2")
+	_, first, _ := get(t, srv, "/")
+	if !strings.Contains(first, "/page/2") || strings.Contains(first, "Newer posts") {
+		t.Error("page 1 pagination mismatch")
 	}
-	if strings.Contains(first, "Newer posts") {
-		t.Error("page 1 offers a newer-posts link with nothing newer to show")
-	}
-
-	status, second := get(t, srv, "/page/2")
-	if status != http.StatusOK {
-		t.Fatalf("page 2 status = %d", status)
-	}
-	// Page 2's "newer" link goes to "/" rather than "/page/1", which is not a
-	// registered route.
-	if !strings.Contains(second, "Newer posts") {
-		t.Error("page 2 has no newer-posts link")
-	}
-	if strings.Contains(second, `href="/page/1"`) {
-		t.Error("page 2 links to /page/1, which is not registered")
+	if status, second, _ := get(t, srv, "/page/2"); status != http.StatusOK || !strings.Contains(second, "Newer posts") || strings.Contains(second, `href="/page/1"`) {
+		t.Errorf("page 2 pagination mismatch (status=%d)", status)
 	}
 }
 
-// Duplicate element ids break label/control association and fail axe's
-// duplicate-id rule. They are easy to introduce here because the recipe's
-// generated siteheader renders its nav links TWICE — once in the desktop
-// bar, once in the phone menu — so anything with a fixed id inside a link
-// label lands in the DOM twice. This walks every public page rather than
-// spot-checking one.
+var idAttrRe = regexp.MustCompile(`\sid="([^"]+)"`)
+
 func TestNoDuplicateElementIDs(t *testing.T) {
 	srv, site := startServer(t)
-
 	paths := []string{"/", "/tags", "/archive", "/search", "/search?q=markdown"}
 	for _, p := range site.Posts {
 		paths = append(paths, "/posts/"+p.Slug)
@@ -421,31 +272,209 @@ func TestNoDuplicateElementIDs(t *testing.T) {
 	for _, page := range site.Pages {
 		paths = append(paths, "/"+page.Slug)
 	}
-
 	for _, path := range paths {
 		t.Run(path, func(t *testing.T) {
-			_, body := get(t, srv, path)
-			if dupes := duplicateIDs(body); len(dupes) > 0 {
-				t.Errorf("duplicate element ids: %v", dupes)
+			_, body, _ := get(t, srv, path)
+			seen := map[string]int{}
+			for _, m := range idAttrRe.FindAllStringSubmatch(body, -1) {
+				seen[m[1]]++
+			}
+			var dupes []string
+			for id, n := range seen {
+				if n > 1 {
+					dupes = append(dupes, fmt.Sprintf("%s (%d×)", id, n))
+				}
+			}
+			sort.Strings(dupes)
+			if len(dupes) > 0 {
+				t.Errorf("duplicate ids: %v", dupes)
 			}
 		})
 	}
 }
 
-var idAttrRe = regexp.MustCompile(`\sid="([^"]+)"`)
-
-// duplicateIDs returns every id appearing more than once in the markup.
-func duplicateIDs(body string) []string {
-	seen := map[string]int{}
-	for _, m := range idAttrRe.FindAllStringSubmatch(body, -1) {
-		seen[m[1]]++
+func TestLoadEmbeddedContent(t *testing.T) {
+	site := loadTestSite(t)
+	if len(site.Posts) == 0 || len(site.Pages) == 0 {
+		t.Fatalf("posts=%d pages=%d", len(site.Posts), len(site.Pages))
 	}
-	var dupes []string
-	for id, n := range seen {
-		if n > 1 {
-			dupes = append(dupes, fmt.Sprintf("%s (%d×)", id, n))
+	for i := 1; i < len(site.Posts); i++ {
+		if site.Posts[i].Date.After(site.Posts[i-1].Date) {
+			t.Errorf("out of order: %s after %s", site.Posts[i].Slug, site.Posts[i-1].Slug)
 		}
 	}
-	sort.Strings(dupes)
-	return dupes
+	for _, p := range site.Posts {
+		if p.Title == "" || p.Summary == "" || p.Date.IsZero() || p.HTML == "" || p.ReadingMinutes() < 1 {
+			t.Errorf("%s incomplete: %+v", p.Slug, p)
+		}
+	}
+}
+
+func TestDraftAndScheduledPostsAreHidden(t *testing.T) {
+	site := loadTestSite(t)
+	for _, tc := range []struct {
+		slug              string
+		isDraft, isFuture bool
+	}{
+		{"tags-are-just-strings", true, false},
+		{"scheduled-for-later", false, true},
+	} {
+		t.Run(tc.slug, func(t *testing.T) {
+			p, ok := site.PostBySlug(tc.slug)
+			if !ok || p.Draft != tc.isDraft || p.Future != tc.isFuture || p.Published() {
+				t.Fatalf("bad hidden post %s: ok=%v draft=%v future=%v", tc.slug, ok, p.Draft, p.Future)
+			}
+			for _, pub := range site.Posts {
+				if pub.Slug == tc.slug {
+					t.Errorf("%s leaked into Site.Posts", tc.slug)
+				}
+			}
+			for _, tag := range p.Tags {
+				posts, _, _ := site.PostsByTag(TagSlug(tag))
+				for _, tp := range posts {
+					if tp.Slug == tc.slug {
+						t.Errorf("%s leaked under tag %q", tc.slug, tag)
+					}
+				}
+			}
+			for _, r := range site.Search("the") {
+				if r.Post.Slug == tc.slug {
+					t.Errorf("%s leaked into search", tc.slug)
+				}
+			}
+		})
+	}
+}
+
+func TestNeighbourLinks(t *testing.T) {
+	posts := loadTestSite(t).Posts
+	if posts[0].Next != nil || posts[len(posts)-1].Prev != nil {
+		t.Error("boundary neighbour not nil")
+	}
+	for i, p := range posts {
+		if (i > 0 && p.Next != posts[i-1]) || (i < len(posts)-1 && p.Prev != posts[i+1]) {
+			t.Errorf("%s bad neighbours", p.Slug)
+		}
+	}
+}
+
+func TestTagIndex(t *testing.T) {
+	site := loadTestSite(t)
+	if len(site.Tags) == 0 {
+		t.Fatal("no tags built")
+	}
+	for i := 1; i < len(site.Tags); i++ {
+		a, b := site.Tags[i-1], site.Tags[i]
+		if b.Count > a.Count || (a.Count == b.Count && a.Slug > b.Slug) {
+			t.Errorf("tags out of order: %+v before %+v", a, b)
+		}
+	}
+	for _, tag := range site.Tags {
+		if posts, label, ok := site.PostsByTag(tag.Slug); !ok || len(posts) != tag.Count || label != tag.Tag {
+			t.Errorf("tag %s mismatch: ok=%v len=%d label=%q", tag.Slug, ok, len(posts), label)
+		}
+	}
+}
+
+func TestSearchRanking(t *testing.T) {
+	site := loadTestSite(t)
+	results := site.Search("Frontmatter")
+	if len(results) == 0 || results[0].Post.Slug != "frontmatter-reference" {
+		t.Fatalf("top hit mismatch: %+v", results)
+	}
+	for _, r := range results {
+		if r.Snippet == "" {
+			t.Errorf("%s empty snippet", r.Post.Slug)
+		}
+	}
+	if len(site.Search("  ")) != 0 || len(site.Search("zzzznotarealword")) != 0 {
+		t.Error("expected empty search results")
+	}
+}
+
+func TestRelatedPostsShareTags(t *testing.T) {
+	site := loadTestSite(t)
+	p, ok := site.PostBySlug("frontmatter-reference")
+	if !ok {
+		t.Fatal("fixture post missing")
+	}
+	related := site.Related(p, 3)
+	if len(related) == 0 || len(related) > 3 {
+		t.Fatalf("related count = %d", len(related))
+	}
+	want := map[string]bool{}
+	for _, tag := range p.Tags {
+		want[TagSlug(tag)] = true
+	}
+	for _, r := range related {
+		if r.Slug == p.Slug || !slices.ContainsFunc(r.Tags, func(tag string) bool { return want[TagSlug(tag)] }) {
+			t.Errorf("invalid related post %s", r.Slug)
+		}
+	}
+}
+
+func TestLoadRejectsBadContent(t *testing.T) {
+	good := "---\ndate: 2026-01-01\n---\n\n# Fine\n\nBody.\n"
+	for _, tc := range []struct {
+		name    string
+		files   map[string]string
+		wantErr string
+	}{
+		{"missing date", map[string]string{"posts/a.md": "# No date\n\nBody.\n"}, "missing `date:`"},
+		{"unparseable date", map[string]string{"posts/a.md": "---\ndate: last tuesday\n---\n\n# T\n\nBody.\n"}, "unparseable date"},
+		{"no title", map[string]string{"posts/a.md": "---\ndate: 2026-01-01\n---\n\nJust a body.\n"}, "no title"},
+		{"duplicate slug", map[string]string{"posts/a.md": good, "posts/b.md": "---\ndate: 2026-01-02\nslug: a\n---\n\n# Other\n\nBody.\n"}, "duplicate slug"},
+		{"every post is a draft", map[string]string{"posts/a.md": "---\ndate: 2026-01-01\ndraft: true\n---\n\n# T\n\nBody.\n"}, "no published posts"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fsys := fstest.MapFS{}
+			for name, body := range tc.files {
+				fsys[name] = &fstest.MapFile{Data: []byte(body)}
+			}
+			if _, err := Load(fsys, loadClock); err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+				t.Errorf("err = %v, want %q", err, tc.wantErr)
+			}
+		})
+	}
+}
+
+func TestFrontmatterHandling(t *testing.T) {
+	src := "---\ndate: 2026-01-02\nslug: custom-slug\nsummary: An explicit summary.\nauthor: Someone\ntags: Go, go, Markdown ,, static site\n---\n\n# The title\n\nFirst paragraph.\n"
+	post, err := parsePost(src, "filename-stem", loadClock)
+	if err != nil {
+		t.Fatalf("parsePost: %v", err)
+	}
+	if post.Slug != "custom-slug" || post.Title != "The title" || post.Summary != "An explicit summary." || post.Author != "Someone" ||
+		!slices.Equal(post.Tags, []string{"Go", "Markdown", "static site"}) {
+		t.Errorf("parsed mismatch: %+v", post)
+	}
+	if strings.Contains(post.Body, "date:") || strings.Contains(post.Body, "summary:") || strings.Contains(post.Body, "# The title") || !strings.Contains(post.Body, "First paragraph.") {
+		t.Errorf("unexpected Body: %q", post.Body)
+	}
+}
+
+func TestSummaryFallsBackToFirstParagraph(t *testing.T) {
+	post, err := parsePost("---\ndate: 2026-01-02\n---\n\n# T\n\n## A heading first\n\nThe real opening paragraph.\n", "x", loadClock)
+	if err != nil || post.Summary != "The real opening paragraph." {
+		t.Errorf("summary = %q, err=%v", post.Summary, err)
+	}
+}
+
+func TestTagSlug(t *testing.T) {
+	for _, tc := range []struct{ in, want string }{
+		{"Go", "go"}, {"static site", "static-site"}, {"  Spaced  Out  ", "spaced-out"},
+		{"C++", "c"}, {"Ünicode Tag", "ünicode-tag"}, {"-leading-and-trailing-", "leading-and-trailing"}, {"", ""},
+	} {
+		if got := TagSlug(tc.in); got != tc.want {
+			t.Errorf("TagSlug(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+}
+
+func TestReadingMinutesRoundsUp(t *testing.T) {
+	for _, tc := range []struct{ words, want int }{{0, 1}, {1, 1}, {199, 1}, {200, 1}, {201, 2}, {400, 2}, {401, 3}} {
+		if got := (&Post{Words: tc.words}).ReadingMinutes(); got != tc.want {
+			t.Errorf("%d words = %d, want %d", tc.words, got, tc.want)
+		}
+	}
 }

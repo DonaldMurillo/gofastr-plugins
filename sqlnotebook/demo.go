@@ -10,20 +10,11 @@ import (
 	"github.com/DonaldMurillo/gofastr/core/render"
 )
 
-// SQLiteVersion is the SQLite release compiled into the embedded wasm, and
-// SqlJsVersion the sql.js release the two dist files came from. Both are
-// stated on the demo page, and TestDemoPageStatesTheBundledLibraryVersions
-// requires them to match the lockfile and the wasm's own version string —
-// mermaid's page shipped a version twelve releases stale because nothing
-// checks prose.
 const (
 	SQLiteVersion = "3.49.1"
 	SqlJsVersion  = "1.14.2"
 )
 
-// schemeFromCookie reads the persisted color scheme (set by the demo toggle).
-// Defaults to "dark", like every other demo page here, so the gallery and the
-// plugin pages open in the same scheme.
 func schemeFromCookie(r *http.Request) string {
 	if c, err := r.Cookie("fui-color-scheme"); err == nil && c.Value == "light" {
 		return "light"
@@ -31,9 +22,6 @@ func schemeFromCookie(r *http.Request) string {
 	return "dark"
 }
 
-// demoTheme is the shared showcase palette: a warm near-black surface ladder
-// and one amber accent, identical to richtext's, mermaid's and pdf's demo
-// themes so the pages read as one product.
 func demoTheme() style.Theme {
 	t := style.DefaultTheme()
 	t.Colors.Primary = style.Color{Name: "primary", Value: "#FBB636"}
@@ -65,20 +53,6 @@ func demoTheme() style.Theme {
 	return t
 }
 
-// demoPage is the self-contained HTML document served at DemoURL, on the shared
-// demo-page shell (docs/demo-page-design.md), class-for-class with richtext's,
-// mermaid's and pdf's demos.
-//
-// The %s slots, in document order: color scheme, theme tokens CSS, SQLite
-// version, sql.js version, mount marker HTML, SQLite version again, sql.js
-// version again, plugin version, platform broker URL, adapter URL. Passing
-// the mount one position early puts the iframe inside the fact chips and
-// every test still passes, so TestDemoPageMountsInsideTheEditorCard asserts
-// the shape.
-//
-// The shell CSS is spliced in AFTER formatting ({{SHELL_CSS}}) because it
-// contains literal "%" (color-mix percentages) that Sprintf must never see as
-// format verbs — the trap that broke pdf's demo.go once already.
 const demoPage = `<!doctype html>
 <html lang="en" data-color-scheme="%s">
 <head>
@@ -202,88 +176,64 @@ const demoPage = `<!doctype html>
 </body>
 </html>`
 
-// demoShellCSS is the page chrome, kept class-for-class with richtext's,
-// mermaid's and pdf's demo shells so the pages are visibly the same product.
-// The rules after it are this page's only additions: the live engine readout
-// and a frame height that keeps the query editor plus a few result rows
-// visible on a phone.
-const demoShellCSS = `
-* { box-sizing: border-box; }
-:root { --demo-measure: 66rem; --demo-gutter: clamp(20px, 5vw, 32px); }
-body { margin: 0; font-family: var(--font-body, 'Inter', system-ui, sans-serif); background: var(--color-background, #F9FAFB); color: var(--color-text, #18181B); line-height: 1.6; -webkit-font-smoothing: antialiased; text-rendering: optimizeLegibility; }
-header { position: sticky; top: 0; z-index: 60; display: flex; align-items: center; justify-content: space-between; gap: var(--spacing-md, 8px); padding-block: clamp(12px, 3vw, 18px); padding-inline: max(var(--demo-gutter), calc((100% - var(--demo-measure)) / 2)); border-bottom: 1px solid var(--color-border, #E4E4E7); background: color-mix(in srgb, var(--color-background, #F9FAFB) 85%, transparent); backdrop-filter: blur(8px); }
-.brand { display: flex; align-items: center; gap: var(--spacing-md, 8px); min-width: 0; }
-.brand-mark { width: 24px; height: 24px; flex: none; border-radius: var(--radii-md, 8px); background: linear-gradient(135deg, var(--color-primary, #e0a040), color-mix(in srgb, var(--color-primary, #e0a040) 45%, var(--color-text))); box-shadow: 0 2px 8px color-mix(in srgb, var(--color-primary, #e0a040) 45%, transparent); }
-header h1 { font-size: var(--text-sm, .875rem); margin: 0; font-weight: 650; letter-spacing: -0.01em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.brand-dim { color: var(--color-text-subtle, #71717A); font-weight: 500; }
-nav { display: flex; align-items: center; gap: var(--spacing-sm, 4px); flex: none; }
-.navlink { font-size: var(--text-sm, .875rem); text-decoration: none; color: var(--color-text-muted, #52525B); padding: 6px 12px; border-radius: var(--radii-full, 9999px); line-height: 1.2; }
-.navlink:hover { color: var(--color-text, #18181B); background: var(--color-surface-soft, #F4F4F5); }
-.navlink.is-active { color: var(--color-text, #18181B); background: var(--color-surface-soft, #F4F4F5); font-weight: 600; }
-main { width: 100%; max-width: var(--demo-measure); margin: 0 auto; padding: clamp(32px, 5vw, 56px) var(--demo-gutter) var(--spacing-md, 8px); }
-.hero { margin: 0 0 clamp(28px, 4vw, 44px); }
-.hero h2 { font-size: clamp(2rem, 4vw, 2.75rem); line-height: 1.1; margin: 0 0 var(--spacing-lg, 16px); letter-spacing: -0.02em; font-weight: 700; max-width: 24ch; }
-.lead { color: var(--color-text-muted, #52525B); font-size: var(--text-lg, 1.125rem); max-width: 60ch; line-height: 1.7; margin: 0 0 var(--spacing-lg, 16px); }
-.badges { display: flex; flex-wrap: wrap; gap: var(--spacing-md, 8px); margin: 0; }
-.badge { font-size: var(--text-xs, .75rem); font-family: var(--font-mono, monospace); color: var(--color-text-muted, #52525B); border: 1px solid var(--color-border, #E4E4E7); border-radius: var(--radii-full, 9999px); padding: 4px 12px; background: var(--color-surface, #fff); }
-.badge-primary { color: var(--color-primary-fg, #fff); background: var(--color-primary, #e0a040); border-color: transparent; }
-.editor-card { border: 1px solid var(--color-border, #E4E4E7); border-radius: var(--radii-lg, 12px); overflow: hidden; background: var(--color-surface, #fff); box-shadow: var(--shadow-md, 0 4px 6px -1px rgba(0,0,0,.10), 0 2px 4px -1px rgba(0,0,0,.06)); }
-.editor-card iframe { display: block; }
-.editor-chrome { display: flex; align-items: center; gap: 7px; padding: var(--spacing-md, 8px) var(--spacing-lg, 16px); border-bottom: 1px solid var(--color-border, #E4E4E7); background: var(--color-surface-soft, #F4F4F5); }
-.dot { width: 10px; height: 10px; border-radius: 50%; opacity: .9; }
-.dot-r { background: #ff5f57; } .dot-y { background: #febc2e; } .dot-g { background: #28c840; }
-.editor-title { margin-left: var(--spacing-md, 8px); font-size: var(--text-xs, .75rem); font-family: var(--font-mono, monospace); color: var(--color-text-muted, #52525B); }
-.editor-mode { margin-left: auto; font-size: var(--text-xs, .75rem); color: var(--color-text-subtle, #71717A); border: 1px solid var(--color-border, #E4E4E7); border-radius: var(--radii-full, 9999px); padding: 2px 10px; }
-.under-editor { display: flex; align-items: center; justify-content: space-between; gap: var(--spacing-lg, 16px); flex-wrap: wrap; margin: var(--spacing-lg, 16px) 2px clamp(28px, 4vw, 40px); }
-.under-editor p { margin: 0; }
-.hints.hints-touch { display: none; }
-@media (pointer: coarse) { .hints.hints-fine { display: none; } .hints.hints-touch { display: flex; } }
-.hints { display: flex; flex-wrap: wrap; gap: var(--spacing-lg, 16px); color: var(--color-text-muted, #52525B); font-size: var(--text-xs, .75rem); }
-.hint { display: inline-flex; align-items: center; gap: 5px; }
-kbd { font-family: var(--font-mono, monospace); font-size: var(--text-xs, .75rem); border: 1px solid var(--color-border, #E4E4E7); border-bottom-width: 2px; border-radius: var(--radii-sm, 4px); padding: 1px 6px; background: var(--color-surface, #fff); color: var(--color-text, #18181B); }
-.fui-btn { font: inherit; font-size: var(--text-sm, .875rem); font-weight: 500; padding: 8px 16px; border: 1px solid var(--color-border, #E4E4E7); border-radius: var(--radii-md, 8px); background: var(--color-surface, #fff); color: var(--color-text, #18181B); cursor: pointer; line-height: 1.2; transition: background 150ms ease, border-color 150ms ease; }
-.fui-btn:hover { background: var(--color-surface-soft, #F4F4F5); border-color: var(--color-border-strong, #A1A1AA); }
-.fui-btn-primary { background: var(--color-primary, #e0a040); color: var(--color-primary-fg, #fff); border-color: transparent; font-weight: 600; }
-.fui-btn-primary:hover { filter: brightness(1.08); background: var(--color-primary, #e0a040); border-color: transparent; }
-.save-row { display: flex; align-items: center; gap: var(--spacing-lg, 16px); }
-.save-status { font-size: var(--text-sm, .875rem); color: var(--color-text-muted, #52525B); }
-.save-status.is-err { color: var(--color-danger, #d1242f); }
-.grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: var(--spacing-lg, 16px); margin: var(--spacing-sm, 4px) 0 clamp(32px, 5vw, 48px); }
-.card { border: 1px solid var(--color-border, #E4E4E7); border-radius: var(--radii-lg, 12px); padding: var(--spacing-xl, 24px); background: var(--color-surface, #fff); box-shadow: var(--shadow-sm, 0 1px 2px 0 rgba(0,0,0,.05)); }
-.card h3 { margin: 0 0 var(--spacing-md, 8px); font-size: var(--text-base, 1rem); font-weight: 650; }
-.card p { margin: 0; font-size: var(--text-sm, .875rem); color: var(--color-text-muted, #52525B); line-height: 1.6; }
-.card a { color: var(--color-primary, #e0a040); }
-code { font-family: var(--font-mono, monospace); font-size: .92em; background: var(--color-surface-soft, #F4F4F5); padding: 1px .35em; border-radius: var(--radii-sm, 4px); }
-footer { border-top: 1px solid var(--color-border, #E4E4E7); margin-top: var(--spacing-md, 8px); }
-footer p { max-width: var(--demo-measure); margin: 0 auto; padding: var(--spacing-xl, 24px) var(--demo-gutter); font-size: var(--text-xs, .75rem); color: var(--color-text-subtle, #71717A); }
-footer a { color: var(--color-text-muted, #52525B); }
-@media (max-width: 560px) {
-  header { flex-wrap: wrap; }
-  .navlink { padding: 6px 10px; }
-  .under-editor { justify-content: center; }
-  /* Keep the notebook usable on a phone: the frame holds a query editor plus
-     a result grid, so it needs more than the shell default. !important is
-     required because the broker pins the iframe height with an inline style. */
-  .editor-card iframe { height: 520px !important; }
-}
+const demoShellCSS = `*{box-sizing:border-box;}
+:root{--demo-measure:66rem;--demo-gutter:clamp(20px,5vw,32px);}
+body{margin:0;font-family:var(--font-body,'Inter',system-ui,sans-serif);background:var(--color-background,#F9FAFB);color:var(--color-text,#18181B);line-height:1.6;-webkit-font-smoothing:antialiased;text-rendering:optimizeLegibility;}
+header{position:sticky;top:0;z-index:60;display:flex;align-items:center;justify-content:space-between;gap:var(--spacing-md,8px);padding-block:clamp(12px,3vw,18px);padding-inline:max(var(--demo-gutter),calc((100% - var(--demo-measure)) / 2));border-bottom:1px solid var(--color-border,#E4E4E7);background:color-mix(in srgb,var(--color-background,#F9FAFB) 85%,transparent);backdrop-filter:blur(8px);}
+.brand{display:flex;align-items:center;gap:var(--spacing-md,8px);min-width:0;}
+.brand-mark{width:24px;height:24px;flex:none;border-radius:var(--radii-md,8px);background:linear-gradient(135deg,var(--color-primary,#e0a040),color-mix(in srgb,var(--color-primary,#e0a040) 45%,var(--color-text)));box-shadow:0 2px 8px color-mix(in srgb,var(--color-primary,#e0a040) 45%,transparent);}
+header h1{font-size:var(--text-sm,.875rem);margin:0;font-weight:650;letter-spacing:-0.01em;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
+.brand-dim{color:var(--color-text-subtle,#71717A);font-weight:500;}
+nav{display:flex;align-items:center;gap:var(--spacing-sm,4px);flex:none;}
+.navlink{font-size:var(--text-sm,.875rem);text-decoration:none;color:var(--color-text-muted,#52525B);padding:6px 12px;border-radius:var(--radii-full,9999px);line-height:1.2;}
+.navlink:hover{color:var(--color-text,#18181B);background:var(--color-surface-soft,#F4F4F5);}
+.navlink.is-active{color:var(--color-text,#18181B);background:var(--color-surface-soft,#F4F4F5);font-weight:600;}
+main{width:100%;max-width:var(--demo-measure);margin:0 auto;padding:clamp(32px,5vw,56px) var(--demo-gutter) var(--spacing-md,8px);}
+.hero{margin:0 0 clamp(28px,4vw,44px);}
+.hero h2{font-size:clamp(2rem,4vw,2.75rem);line-height:1.1;margin:0 0 var(--spacing-lg,16px);letter-spacing:-0.02em;font-weight:700;max-width:24ch;}
+.lead{color:var(--color-text-muted,#52525B);font-size:var(--text-lg,1.125rem);max-width:60ch;line-height:1.7;margin:0 0 var(--spacing-lg,16px);}
+.badges{display:flex;flex-wrap:wrap;gap:var(--spacing-md,8px);margin:0;}
+.badge{font-size:var(--text-xs,.75rem);font-family:var(--font-mono,monospace);color:var(--color-text-muted,#52525B);border:1px solid var(--color-border,#E4E4E7);border-radius:var(--radii-full,9999px);padding:4px 12px;background:var(--color-surface,#fff);}
+.badge-primary{color:var(--color-primary-fg,#fff);background:var(--color-primary,#e0a040);border-color:transparent;}
+.editor-card{border:1px solid var(--color-border,#E4E4E7);border-radius:var(--radii-lg,12px);overflow:hidden;background:var(--color-surface,#fff);box-shadow:var(--shadow-md,0 4px 6px -1px rgba(0,0,0,.10),0 2px 4px -1px rgba(0,0,0,.06));}
+.editor-card iframe{display:block;}
+.editor-chrome{display:flex;align-items:center;gap:7px;padding:var(--spacing-md,8px) var(--spacing-lg,16px);border-bottom:1px solid var(--color-border,#E4E4E7);background:var(--color-surface-soft,#F4F4F5);}
+.dot{width:10px;height:10px;border-radius:50%;opacity:.9;}
+.dot-r{background:#ff5f57;}.dot-y{background:#febc2e;}.dot-g{background:#28c840;}
+.editor-title{margin-left:var(--spacing-md,8px);font-size:var(--text-xs,.75rem);font-family:var(--font-mono,monospace);color:var(--color-text-muted,#52525B);}
+.editor-mode{margin-left:auto;font-size:var(--text-xs,.75rem);color:var(--color-text-subtle,#71717A);border:1px solid var(--color-border,#E4E4E7);border-radius:var(--radii-full,9999px);padding:2px 10px;}
+.under-editor{display:flex;align-items:center;justify-content:space-between;gap:var(--spacing-lg,16px);flex-wrap:wrap;margin:var(--spacing-lg,16px) 2px clamp(28px,4vw,40px);}
+.under-editor p{margin:0;}
+.hints.hints-touch{display:none;}
+@media (pointer:coarse){.hints.hints-fine{display:none;}.hints.hints-touch{display:flex;}}
+.hints{display:flex;flex-wrap:wrap;gap:var(--spacing-lg,16px);color:var(--color-text-muted,#52525B);font-size:var(--text-xs,.75rem);}
+.hint{display:inline-flex;align-items:center;gap:5px;}
+kbd{font-family:var(--font-mono,monospace);font-size:var(--text-xs,.75rem);border:1px solid var(--color-border,#E4E4E7);border-bottom-width:2px;border-radius:var(--radii-sm,4px);padding:1px 6px;background:var(--color-surface,#fff);color:var(--color-text,#18181B);}
+.fui-btn{font:inherit;font-size:var(--text-sm,.875rem);font-weight:500;padding:8px 16px;border:1px solid var(--color-border,#E4E4E7);border-radius:var(--radii-md,8px);background:var(--color-surface,#fff);color:var(--color-text,#18181B);cursor:pointer;line-height:1.2;transition:background 150ms ease,border-color 150ms ease;}
+.fui-btn:hover{background:var(--color-surface-soft,#F4F4F5);border-color:var(--color-border-strong,#A1A1AA);}
+.fui-btn-primary{background:var(--color-primary,#e0a040);color:var(--color-primary-fg,#fff);border-color:transparent;font-weight:600;}
+.fui-btn-primary:hover{filter:brightness(1.08);background:var(--color-primary,#e0a040);border-color:transparent;}
+.save-row{display:flex;align-items:center;gap:var(--spacing-lg,16px);}
+.save-status{font-size:var(--text-sm,.875rem);color:var(--color-text-muted,#52525B);}
+.save-status.is-err{color:var(--color-danger,#d1242f);}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:var(--spacing-lg,16px);margin:var(--spacing-sm,4px) 0 clamp(32px,5vw,48px);}
+.card{border:1px solid var(--color-border,#E4E4E7);border-radius:var(--radii-lg,12px);padding:var(--spacing-xl,24px);background:var(--color-surface,#fff);box-shadow:var(--shadow-sm,0 1px 2px 0 rgba(0,0,0,.05));}
+.card h3{margin:0 0 var(--spacing-md,8px);font-size:var(--text-base,1rem);font-weight:650;}
+.card p{margin:0;font-size:var(--text-sm,.875rem);color:var(--color-text-muted,#52525B);line-height:1.6;}
+.card a{color:var(--color-primary,#e0a040);}
+code{font-family:var(--font-mono,monospace);font-size:.92em;background:var(--color-surface-soft,#F4F4F5);padding:1px .35em;border-radius:var(--radii-sm,4px);}
+footer{border-top:1px solid var(--color-border,#E4E4E7);margin-top:var(--spacing-md,8px);}
+footer p{max-width:var(--demo-measure);margin:0 auto;padding:var(--spacing-xl,24px) var(--demo-gutter);font-size:var(--text-xs,.75rem);color:var(--color-text-subtle,#71717A);}
+footer a{color:var(--color-text-muted,#52525B);}
+@media (max-width:560px){header{flex-wrap:wrap;}.navlink{padding:6px 10px;}.under-editor{justify-content:center;}.editor-card iframe{height:520px !important;}}
+.proof{display:flex;align-items:center;gap:8px;font-size:var(--text-sm,.875rem);color:var(--color-text-muted,#52525B);font-family:var(--font-mono,monospace);}
+.proof-dot{width:8px;height:8px;border-radius:50%;flex:none;background:var(--color-text-subtle,#71717A);}
+.proof.is-live .proof-dot{background:var(--color-primary,#e0a040);box-shadow:0 0 0 3px color-mix(in srgb,var(--color-primary,#e0a040) 25%,transparent);}
+.proof.is-err{color:var(--color-danger,#d1242f);}
+.proof.is-err .proof-dot{background:var(--color-danger,#d1242f);box-shadow:none;}`
 
-.proof { display: flex; align-items: center; gap: 8px; font-size: var(--text-sm, .875rem); color: var(--color-text-muted, #52525B); font-family: var(--font-mono, monospace); }
-.proof-dot { width: 8px; height: 8px; border-radius: 50%; flex: none; background: var(--color-text-subtle, #71717A); }
-.proof.is-live .proof-dot { background: var(--color-primary, #e0a040); box-shadow: 0 0 0 3px color-mix(in srgb, var(--color-primary, #e0a040) 25%, transparent); }
-.proof.is-err { color: var(--color-danger, #d1242f); }
-.proof.is-err .proof-dot { background: var(--color-danger, #d1242f); box-shadow: none; }
-`
-
-// renderDemo builds the self-contained demo page.
 func (p *Plugin) renderDemo(r *http.Request) render.HTML {
-	// The marker carries this instance's seed (WithSeed / DefaultSeed) as
-	// its data-fui-plugin-doc, JSON-encoded; the adapter decodes it and
-	// hands it to the frame in sqlnb/init, so the notebook opens on the
-	// seeded tables.
 	mount := Mount(MountConfig{Seed: p.seed})
-	// Script order is load-bearing: the platform broker first (defines
-	// __gofastrPluginHost), then the adapter (registers with it). There is
-	// no config script — the seed rides the marker, not a global.
 	page := fmt.Sprintf(demoPage,
 		schemeFromCookie(r),
 		demoTheme().CSSCustomProperties(),

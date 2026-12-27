@@ -1,6 +1,7 @@
 package gofastrplugins
 
 import (
+	"fmt"
 	"io/fs"
 	"os"
 	"os/exec"
@@ -13,117 +14,56 @@ import (
 	"github.com/DonaldMurillo/gofastr-plugins/internal/registry"
 )
 
-// The embed package is the eject CLI's entire view of the upstream tree, so a
-// regression in what it captures is a regression in what the CLI can eject.
-// These three guards catch the three ways the embed patterns can go wrong:
-//
-//   - a greedy pattern (or a future `all:` slip) swallows a node_modules dir
-//     and ships a hundred-megabyte binary — assert no path contains it.
-//   - a plugin row is added to plugins.json but the embed pattern for its dir
-//     is missing or misspelled — assert every registry plugin has its
-//     plugin.go and a non-empty assets/ in the tree.
-//   - a pattern quietly bloats the binary past the budget — assert the total
-//     embedded byte count stays under 20 MB.
 func TestSourceCoversRegistryAndStaysSlim(t *testing.T) {
 	src := Source()
-
-	// (a) No embedded path may contain node_modules. The patterns are narrow
-	// enough that none should match it; this is the trip-wire for a future
-	// pattern that stops being narrow.
 	var nodeModulesHits []string
-	walkErr := fs.WalkDir(src, ".", func(p string, d fs.DirEntry, err error) error {
+	var totalBytes int64
+	if err := fs.WalkDir(src, ".", func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
 		if strings.Contains(p, "node_modules") {
 			nodeModulesHits = append(nodeModulesHits, p)
 		}
+		if !d.IsDir() {
+			if info, err := d.Info(); err == nil {
+				totalBytes += info.Size()
+			}
+		}
 		return nil
-	})
-	if walkErr != nil {
-		t.Fatalf("walking embedded source: %v", walkErr)
+	}); err != nil {
+		t.Fatalf("walking embedded source: %v", err)
 	}
 	if len(nodeModulesHits) > 0 {
-		t.Fatalf("embedded source contains node_modules paths (the embed "+
-			"patterns must be narrowed): %v", nodeModulesHits)
+		t.Fatalf("embedded source contains node_modules: %v", nodeModulesHits)
 	}
-
-	// (b) Every plugin the curated registry names must resolve to a real source
-	// dir in the embed. The dir is derived from modulePath, not Name — geomap
-	// is named "map" in the registry but lives under geomap/, and the eject
-	// copies by directory, not by display name.
 	idx, err := registry.ParseIndex(RegistryJSON())
 	if err != nil {
 		t.Fatalf("parsing embedded registry: %v", err)
 	}
-	const modulePrefix = ModulePath + "/"
-	var totalBytes int64
 	for _, p := range idx.Plugins {
-		dir, ok := strings.CutPrefix(p.ModulePath, modulePrefix)
+		dir, ok := strings.CutPrefix(p.ModulePath, ModulePath+"/")
 		if !ok {
 			t.Errorf("%s: modulePath %q does not sit under %s", p.Name, p.ModulePath, ModulePath)
 			continue
 		}
-		// plugin.go is the anchor scanRepoPlugins looks for; without it the
-		// plugin is invisible to the registry guards and un-ejectable.
 		if _, err := fs.Stat(src, path.Join(dir, "plugin.go")); err != nil {
-			t.Errorf("%s: embedded tree missing %s/plugin.go: %v", p.Name, dir, err)
+			t.Errorf("%s: missing %s/plugin.go: %v", p.Name, dir, err)
 		}
-		// assets/ is what every plugin serves; an empty one means the embed
-		// pattern for it was dropped or mistyped.
-		entries, err := fs.ReadDir(src, path.Join(dir, "assets"))
-		if err != nil {
-			t.Errorf("%s: embedded tree missing %s/assets/: %v", p.Name, dir, err)
-			continue
-		}
-		if len(entries) == 0 {
-			t.Errorf("%s: embedded %s/assets/ is empty", p.Name, dir)
+		if entries, err := fs.ReadDir(src, path.Join(dir, "assets")); err != nil || len(entries) == 0 {
+			t.Errorf("%s: missing or empty %s/assets/ (err=%v)", p.Name, dir, err)
 		}
 	}
-
-	// (c) Total size budget. The bundles ship prebuilt JS (pdf viewer.js is
-	// ~2.7 MB, mermaid diagram.js ~2.5 MB, geomap map.js ~1.1 MB), so the
-	// floor is high — but a sudden doubling means an embed pattern went greedy.
-	const sizeBudget = 20 << 20 // 20 MB
-	fs.WalkDir(src, ".", func(p string, d fs.DirEntry, err error) error {
-		if err != nil {
-			return err
-		}
-		if d.IsDir() {
-			return nil
-		}
-		info, err := d.Info()
-		if err != nil {
-			return err
-		}
-		totalBytes += info.Size()
-		return nil
-	})
+	const sizeBudget = 20 << 20
 	if totalBytes >= sizeBudget {
-		t.Errorf("embedded source is %d bytes (>=%d MB budget); a pattern "+
-			"likely swallowed something it should not", totalBytes, sizeBudget>>20)
+		t.Errorf("embedded source is %d bytes (>=%d MB budget)", totalBytes, sizeBudget>>20)
 	}
-	t.Logf("embedded source totals %.1f MB", float64(totalBytes)/(1<<20))
 }
 
-// TestSourceEmbedsEveryTrackedJSSubdir is the guard for the failure mode the
-// registry check above cannot see: a plugin's own dir is embedded, its
-// assets/ is non-empty, and the eject still ships an incomplete tree because
-// one js/ subdirectory lost its pattern.
-//
-// It happened while adding the datagrid plugin: the new patterns were spliced
-// in over `//go:embed pdf/js/scripts`, which vanished. Every existing guard
-// stayed green, because pdf still had plugin.go and a full assets/ dir.
-//
-// Directories under <plugin>/js/ are the right unit to check. Individual files
-// there are deliberately selective (pdf/js/spike-*.mjs are tracked and NOT
-// embedded on purpose), but every tracked SUBDIRECTORY is source the eject
-// needs. git is the source of truth so build artifacts like js/test-results,
-// which are untracked, do not count.
 func TestSourceEmbedsEveryTrackedJSSubdir(t *testing.T) {
 	tracked, err := exec.Command("git", "ls-files", "-z").Output()
 	if err != nil {
-		t.Skipf("git ls-files unavailable, skipping embed-completeness guard: %v", err)
+		t.Skipf("git ls-files unavailable: %v", err)
 	}
 	idx, err := registry.ParseIndex(RegistryJSON())
 	if err != nil {
@@ -135,12 +75,9 @@ func TestSourceEmbedsEveryTrackedJSSubdir(t *testing.T) {
 			pluginDirs[dir] = true
 		}
 	}
-
-	src := Source()
-	seen := map[string]bool{}
+	src, seen := Source(), map[string]bool{}
 	for _, f := range strings.Split(string(tracked), "\x00") {
 		parts := strings.Split(f, "/")
-		// <plugin>/js/<subdir>/<file…> — anything shallower is a loose file.
 		if len(parts) < 4 || parts[1] != "js" || !pluginDirs[parts[0]] {
 			continue
 		}
@@ -150,27 +87,14 @@ func TestSourceEmbedsEveryTrackedJSSubdir(t *testing.T) {
 		}
 		seen[dir] = true
 		if _, err := fs.Stat(src, dir); err != nil {
-			t.Errorf("%s is tracked in git but missing from the embedded tree: "+
-				"add a //go:embed pattern for it in source.go (%v)", dir, err)
+			t.Errorf("%s tracked in git but missing from embedded tree: %v", dir, err)
 		}
 	}
 	if len(seen) == 0 {
-		t.Fatal("found no tracked <plugin>/js/<subdir> paths at all; the guard is not testing anything")
+		t.Fatal("found no tracked <plugin>/js/<subdir> paths")
 	}
 }
 
-// TestCIBundleMatrixCoversEveryPlugin stops the CI bundle guard from silently
-// falling behind the repo.
-//
-// The per-plugin "bundle is up to date" job rebuilds <plugin>/js and fails if
-// <plugin>/assets moves. It is what prevents a plugin shipping JS that no
-// longer matches its sources — and it enumerates plugins by hand, so a plugin
-// added without touching the matrix is simply unguarded. pdf was missing from
-// it from the day it shipped until #27, and datagrid, chart, logstream,
-// imageedit, formbuilder, calendar and whiteboard each had to be remembered.
-//
-// Every directory with a js/ subdir is a plugin that builds a bundle, so that
-// is the set the matrix must cover.
 func TestCIBundleMatrixCoversEveryPlugin(t *testing.T) {
 	workflow, err := os.ReadFile(filepath.Join(".github", "workflows", "ci.yml"))
 	if err != nil {
@@ -191,104 +115,54 @@ func TestCIBundleMatrixCoversEveryPlugin(t *testing.T) {
 			inMatrix[n] = true
 		}
 	}
-
 	entries, err := os.ReadDir(".")
 	if err != nil {
 		t.Fatalf("reading repo root: %v", err)
 	}
-	var checked int
+	checked := 0
 	for _, e := range entries {
 		if !e.IsDir() {
 			continue
 		}
 		if _, err := os.Stat(filepath.Join(e.Name(), "js", "package.json")); err != nil {
-			continue // not a bundle-building plugin
+			continue
 		}
 		checked++
 		if !inMatrix[e.Name()] {
-			t.Errorf("%s builds a bundle (%s/js/package.json) but is not in the ci.yml "+
-				"bundle matrix, so nothing would catch its assets going stale", e.Name(), e.Name())
+			t.Errorf("%s builds a bundle but is not in ci.yml matrix", e.Name())
 		}
 	}
 	if checked == 0 {
-		t.Fatal("found no <plugin>/js/package.json at all; the guard is not testing anything")
+		t.Fatal("found no <plugin>/js/package.json")
 	}
 }
 
-// TestEveryChromedpAllocatorOverridesHeadlessDefaults keeps two fixes for
-// recurring CI failures from rotting the way the CI bundle matrix did. Both
-// come from headless Chrome defaults that are wrong for this repo, and both
-// were fixed at one call site and had to be fixed again at the others.
-//
-// chromedp waits 20s by default for Chrome to print its DevTools websocket
-// URL. A cold start on a loaded runner misses that and reports "chrome start
-// (is Chrome installed?): websocket url timeout reached", which reads like a
-// missing dependency and is not. Every allocator therefore raises it.
-//
-// The flake was fixed once in example/smoke_test.go and came straight back from
-// pdf/plugin_test.go, because a fix applied to one call site is not applied to
-// the others. This asserts all of them.
 func TestEveryChromedpAllocatorOverridesHeadlessDefaults(t *testing.T) {
 	tracked, err := exec.Command("git", "ls-files", "-z", "*.go").Output()
 	if err != nil {
 		t.Skipf("git ls-files unavailable: %v", err)
 	}
-	var checked int
+	checked := 0
 	for _, f := range strings.Split(string(tracked), "\x00") {
 		if f == "" {
 			continue
 		}
 		src, err := os.ReadFile(f)
-		if err != nil {
-			continue
-		}
-		body := string(src)
-		if !strings.Contains(body, "NewExecAllocator") {
+		if err != nil || !strings.Contains(string(src), "NewExecAllocator") {
 			continue
 		}
 		checked++
-		if !strings.Contains(body, "WSURLReadTimeout") {
-			t.Errorf("%s builds a chromedp allocator without WSURLReadTimeout, so a cold "+
-				"Chrome start on a loaded runner will fail it with a misleading "+
-				"\"is Chrome installed?\" error", f)
-		}
-		// Same shape of trap, found the same way. Headless Chrome's default
-		// window is 756x413 — shorter than any real one. A mount below a demo
-		// page's hero lands outside it, an unpainted frame gets no
-		// requestAnimationFrame, and plugins that render on one (pdf.js among
-		// them) do nothing at all while the frame still boots and the bridge
-		// still answers. It reads as a hang with an empty console, and it cost
-		// two demo-page rewrites before the geometry was dumped (#25).
-		if !strings.Contains(body, "WindowSize") {
-			t.Errorf("%s builds a chromedp allocator without WindowSize, so it runs at "+
-				"headless Chrome's 756x413 default; anything below a page's hero is "+
-				"offscreen there and never renders", f)
+		body := string(src)
+		if !strings.Contains(body, "WSURLReadTimeout") || !strings.Contains(body, "WindowSize") {
+			t.Errorf("%s builds chromedp allocator without WSURLReadTimeout and WindowSize", f)
 		}
 	}
 	if checked == 0 {
-		t.Fatal("found no chromedp allocators at all; the guard is not testing anything")
+		t.Fatal("found no chromedp allocators")
 	}
 }
 
-// TestHostAdaptersDeclareEveryScreamingSnakeConstant catches a class of bug
-// that nothing else in this repo can see.
-//
-// Every host adapter is plain JavaScript, loaded by the browser and never by
-// Go, so no compiler reads it. `node --check` parses it and passes: an
-// identifier that is never declared is a runtime ReferenceError, not a syntax
-// error, and if it sits inside a function the file loads perfectly and fails
-// only when that path runs.
-//
-// genui's adapter shipped `POLL_TIMEOUT_MS` with no declaration. It parsed, it
-// loaded, the plugin mounted, and composing threw
-// "ReferenceError: POLL_TIMEOUT_MS is not defined" — found by an e2e journey,
-// which is several hours later than it should have been.
-//
-// These adapters declare their tunables as `var NAME = …` in SCREAMING_SNAKE at
-// the top of the IIFE, so that convention is checkable: every SCREAMING_SNAKE
-// identifier used must be declared in the same file, or be a browser/JS global.
 func TestHostAdaptersDeclareEveryScreamingSnakeConstant(t *testing.T) {
-	// Globals that are legitimately SCREAMING_SNAKE and not declared locally.
 	allowed := map[string]bool{
 		"NaN": true, "URL": true, "JSON": true, "DOM": true, "API": true,
 		"HTML": true, "CSS": true, "GET": true, "POST": true, "PUT": true,
@@ -296,13 +170,17 @@ func TestHostAdaptersDeclareEveryScreamingSnakeConstant(t *testing.T) {
 	}
 	ident := regexp.MustCompile(`\b[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+\b`)
 	declared := regexp.MustCompile(`\b(?:var|let|const|function)\s+([A-Z][A-Z0-9_]*)\b`)
-
-	matches, err := filepath.Glob(filepath.Join("*", "host", "*.js"))
-	if err != nil {
-		t.Fatalf("globbing adapters: %v", err)
+	stripPatterns := []*regexp.Regexp{
+		regexp.MustCompile(`"(?:[^"\\\n]|\\.)*"`),
+		regexp.MustCompile(`'(?:[^'\\\n]|\\.)*'`),
+		regexp.MustCompile("`(?:[^`\\\\]|\\\\.)*`"),
+		regexp.MustCompile(`(?s)/\*.*?\*/`),
+		regexp.MustCompile(`//[^\n]*`),
+		regexp.MustCompile(`\.[A-Za-z_$][\w$]*`),
 	}
-	if len(matches) == 0 {
-		t.Fatal("found no host adapters at all; the guard is not testing anything")
+	matches, err := filepath.Glob(filepath.Join("*", "host", "*.js"))
+	if err != nil || len(matches) == 0 {
+		t.Fatalf("globbing adapters: len=%d err=%v", len(matches), err)
 	}
 	for _, f := range matches {
 		src, err := os.ReadFile(f)
@@ -315,41 +193,20 @@ func TestHostAdaptersDeclareEveryScreamingSnakeConstant(t *testing.T) {
 		for _, m := range declared.FindAllStringSubmatch(body, -1) {
 			have[m[1]] = true
 		}
-		// Only BARE identifier reads count. Strip, in order: string and
-		// template literals (error codes like "E_BAD_IMAGE" live there),
-		// comments, and property accesses (obj.CONST). What is left is code
-		// that would actually resolve a name at runtime.
-		stripped := regexp.MustCompile(`"(?:[^"\\\n]|\\.)*"`).ReplaceAllString(body, `""`)
-		stripped = regexp.MustCompile(`'(?:[^'\\\n]|\\.)*'`).ReplaceAllString(stripped, `''`)
-		stripped = regexp.MustCompile("`(?:[^`\\\\]|\\\\.)*`").ReplaceAllString(stripped, "``")
-		stripped = regexp.MustCompile(`(?s)/\*.*?\*/`).ReplaceAllString(stripped, " ")
-		stripped = regexp.MustCompile(`//[^\n]*`).ReplaceAllString(stripped, " ")
-		stripped = regexp.MustCompile(`\.[A-Za-z_$][\w$]*`).ReplaceAllString(stripped, ".")
+		stripped := body
+		for _, re := range stripPatterns {
+			stripped = re.ReplaceAllString(stripped, " ")
+		}
 		seen := map[string]bool{}
 		for _, name := range ident.FindAllString(stripped, -1) {
-			if allowed[name] || have[name] || seen[name] {
-				continue
+			if !allowed[name] && !have[name] && !seen[name] {
+				seen[name] = true
+				t.Errorf("%s uses undeclared %s", f, name)
 			}
-			seen[name] = true
-			t.Errorf("%s uses %s but never declares it: a browser would throw "+
-				"ReferenceError the first time that line runs, and neither "+
-				"`node --check` nor any Go test would notice", f, name)
 		}
 	}
 }
 
-// TestChangelogRecordsEveryShippedPlugin stops the changelog falling behind the
-// repo, which it has done twice.
-//
-// CHANGELOG.md says it covers "all notable changes" and a new plugin is the
-// most notable kind, but it is prose that nothing reads. The scanner shipped
-// without an entry; genui shipped without one too, in the same week, after the
-// first gap had already been noticed and fixed by hand.
-//
-// plugins.json is the repo's own answer to what ships, so that is the list the
-// changelog has to mention. This checks only that the name appears — whether
-// the entry is any good is a human's job, and a guard that tried to judge that
-// would be worse than none.
 func TestChangelogRecordsEveryShippedPlugin(t *testing.T) {
 	log, err := os.ReadFile("CHANGELOG.md")
 	if err != nil {
@@ -360,18 +217,166 @@ func TestChangelogRecordsEveryShippedPlugin(t *testing.T) {
 		t.Fatalf("parsing embedded registry: %v", err)
 	}
 	body := string(log)
-	var checked int
+	if len(idx.Plugins) == 0 {
+		t.Fatal("registry lists no plugins")
+	}
 	for _, p := range idx.Plugins {
 		dir, _ := strings.CutPrefix(p.ModulePath, ModulePath+"/")
-		checked++
-		if strings.Contains(body, p.Name) || (dir != "" && strings.Contains(body, dir)) {
+		if !strings.Contains(body, p.Name) && (dir == "" || !strings.Contains(body, dir)) {
+			t.Errorf("plugin %q missing from CHANGELOG.md", p.Name)
+		}
+	}
+}
+
+func checkPluginTestSprawl(root string) ([]string, error) {
+	const (
+		maxPerPkg         = 4
+		smallLines        = 150
+		mergeableSum      = 600
+		maxRepoTests      = 50
+		maxTestProdBps    = 6000
+		maxProdCommentBps = 300
+		maxTestCommentBps = 100
+	)
+	osSuffix := regexp.MustCompile(`_(linux|darwin|windows|unix|amd64|arm64|wasm)_test\.go$`)
+	pkgDecl := regexp.MustCompile(`(?m)^package\s+(\w+)`)
+	directive := regexp.MustCompile(`^//(go:|gofastr:|nolint|line |export | ?\+build)`)
+	type tf struct {
+		name  string
+		lines int
+	}
+	pkgCounts := map[string]int{}
+	groups := map[string][]tf{}
+	prodLines, testLines, totalTestFiles := 0, 0, 0
+	prodComments, prodNonBlank, testComments, testNonBlank := 0, 0, 0, 0
+	err := filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.IsDir() {
+			n := d.Name()
+			if p != root && (strings.HasPrefix(n, ".") || strings.HasPrefix(n, "_") || n == "node_modules" || n == "vendor" || n == "testdata" || n == "dist") {
+				return fs.SkipDir
+			}
+			return nil
+		}
+		if !strings.HasSuffix(d.Name(), ".go") {
+			return nil
+		}
+		data, err := os.ReadFile(p)
+		if err != nil {
+			return err
+		}
+		head := string(data[:min(len(data), 512)])
+		if strings.Contains(head, "Code generated") && strings.Contains(head, "DO NOT EDIT.") {
+			return nil
+		}
+		text := string(data)
+		lines := strings.Count(text, "\n")
+		if len(data) > 0 && data[len(data)-1] != '\n' {
+			lines++
+		}
+		comments, nonBlank := 0, 0
+		for _, raw := range strings.Split(text, "\n") {
+			s := strings.TrimLeft(raw, " \t\r")
+			if s == "" {
+				continue
+			}
+			nonBlank++
+			if strings.HasPrefix(s, "//") && !directive.MatchString(s) {
+				comments++
+			}
+		}
+		if !strings.HasSuffix(d.Name(), "_test.go") {
+			prodLines += lines
+			prodComments += comments
+			prodNonBlank += nonBlank
+			return nil
+		}
+		testLines += lines
+		testComments += comments
+		testNonBlank += nonBlank
+		totalTestFiles++
+		relDir, _ := filepath.Rel(root, filepath.Dir(p))
+		relDir = filepath.ToSlash(relDir)
+		pkgCounts[relDir]++
+		if osSuffix.MatchString(d.Name()) || strings.Contains(head, "//go:build") || strings.Contains(head, "// +build") {
+			return nil
+		}
+		if m := pkgDecl.FindSubmatch(data); m != nil {
+			key := relDir + ":" + string(m[1])
+			groups[key] = append(groups[key], tf{name: d.Name(), lines: lines})
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	var errs []string
+	for dir, cnt := range pkgCounts {
+		if cnt > maxPerPkg {
+			errs = append(errs, fmt.Sprintf("%s: has %d *_test.go files (max %d); extend an existing suite", dir, cnt, maxPerPkg))
+		}
+	}
+	for key, fs := range groups {
+		if len(fs) < 2 {
 			continue
 		}
-		t.Errorf("plugin %q ships in plugins.json but CHANGELOG.md never mentions it; "+
-			"the changelog claims to cover all notable changes and a new plugin is "+
-			"the most notable kind", p.Name)
+		for i, f := range fs {
+			if f.lines >= smallLines {
+				continue
+			}
+			for j, other := range fs {
+				if j != i && other.lines+f.lines <= mergeableSum {
+					errs = append(errs, key+": small *_test.go "+f.name+" fits inside sibling "+other.name)
+					break
+				}
+			}
+		}
 	}
-	if checked == 0 {
-		t.Fatal("the registry lists no plugins at all; this guard is not testing anything")
+	if totalTestFiles > maxRepoTests {
+		errs = append(errs, "repo exceeds total *_test.go ceiling")
+	}
+	if prodLines >= 1000 && testLines*10000/prodLines > maxTestProdBps {
+		errs = append(errs, "repo test/prod line ratio exceeds 60% ceiling")
+	}
+	if prodNonBlank >= 1000 && prodComments*10000/prodNonBlank > maxProdCommentBps {
+		errs = append(errs, "repo prod comment ratio exceeds 3.0% ceiling")
+	}
+	if testNonBlank >= 1000 && testComments*10000/testNonBlank > maxTestCommentBps {
+		errs = append(errs, "repo test comment ratio exceeds 1.0% ceiling")
+	}
+	return errs, nil
+}
+
+func TestTestFileSprawlAndRatioStaysUnderCeiling(t *testing.T) {
+	errs, err := checkPluginTestSprawl(".")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, msg := range errs {
+		t.Error(msg)
+	}
+}
+
+func TestCheckPluginTestSprawlRejectsViolations(t *testing.T) {
+	root := t.TempDir()
+	body := "package p\n" + strings.Repeat("var _ = 1\n", 180)
+	for _, name := range []string{"a_test.go", "b_test.go", "c_test.go", "d_test.go", "e_test.go"} {
+		if err := os.WriteFile(filepath.Join(root, name), []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if errs, err := checkPluginTestSprawl(root); err != nil || len(errs) == 0 {
+		t.Fatalf("expected excess-file finding, got errs=%v err=%v", errs, err)
+	}
+	small := t.TempDir()
+	for _, name := range []string{"one_test.go", "two_test.go"} {
+		if err := os.WriteFile(filepath.Join(small, name), []byte("package p\nvar _ = 1\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if errs, err := checkPluginTestSprawl(small); err != nil || len(errs) == 0 {
+		t.Fatalf("expected small-sibling finding, got errs=%v err=%v", errs, err)
 	}
 }
