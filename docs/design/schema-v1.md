@@ -43,6 +43,7 @@ Group `block` unless noted. `inline*` = inline content (text + inline nodes).
 | `table_header` | `{ colspan=1, rowspan=1, colwidth:[int]\|null }` | `block+` | — | |
 | `table_cell` | `{ colspan=1, rowspan=1, colwidth:[int]\|null }` | `block+` | — | |
 | `text` | — | — | inline | text node |
+| `hard_break` | — | — | inline | line break inside a block (Shift-Enter); a backslash at the end of the line in markdown |
 
 `code_block` text must carry NO marks. Tables use the standard `prosemirror-tables`
 node spec (`tableNodes({ tableGroup:"block", cellContent:"block+", cellAttributes:{}})`)

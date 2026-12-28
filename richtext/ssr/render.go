@@ -351,6 +351,8 @@ func renderInline(nodes []any) render.HTML {
 		switch nodeType(node) {
 		case "text":
 			parts = append(parts, renderMarks(textOf(node), marksOf(node)))
+		case "hard_break":
+			parts = append(parts, render.VoidTag("br", nil))
 		default:
 			// Unknown inline node: render its inline content if any.
 			parts = append(parts, renderInline(contentOf(node)))

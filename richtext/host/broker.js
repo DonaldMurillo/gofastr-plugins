@@ -40,6 +40,7 @@
   }
 
   // Route constants (mirror the Go plugin consts exactly — protocol-v1.md §2/§10).
+  // assets.go serves this file with the content-hashed address of the frame.
   var EDITOR_HTML_URL = "/__gofastr/plugin/richtext/editor.html";
   var SAVE_URL        = "/__gofastr/plugin/richtext/save";
   var UPLOAD_URL      = "/__gofastr/plugin/richtext/upload";
@@ -71,6 +72,90 @@
       if (el.length) return el[0];         // RadioNodeList — take first
     }
     return form.querySelector('input[name="' + cssEscape(name) + '"]');
+  }
+
+  // --- An article field (Plugin.Field in Go) --------------------------------
+  // The form is what saves: the frame only fills the field's hidden input.
+
+  // The api of each frame that may hold changes not sent yet: its message about
+  // the last keystroke can arrive after the submit, so one with focus counts.
+  var pending = new Set();
+  var focused = new Set();
+  var asking = new WeakSet(); // forms waiting for theirs
+  var answered = new WeakSet(); // forms being submitted with it
+
+  function forget(api) {
+    pending["delete"](api);
+    focused["delete"](api);
+  }
+
+  function isArticle(api) {
+    return api.marker.hasAttribute("data-richtext-label");
+  }
+
+  function showNote(api, name, on) {
+    var note = api.marker.parentNode && api.marker.parentNode.querySelector('[data-richtext-note="' + name + '"]');
+    if (note) note.hidden = !on;
+  }
+
+  function writeArticle(api, doc) {
+    pending["delete"](api);
+    writeHiddenFields(api, doc);
+    var input = findHiddenInput(api.form, parseFor(api.marker).json);
+    if (input) input.dispatchEvent(new Event("input", { bubbles: true }));
+  }
+
+  function setUpArticle(api) {
+    var id = api.marker.id;
+    var describedBy = api.marker.getAttribute("data-richtext-describedby");
+    api.iframe.title = api.marker.getAttribute("data-richtext-label");
+    if (describedBy) api.iframe.setAttribute("aria-describedby", describedBy);
+    var label = id && api.form && api.form.querySelector('label[for="' + cssEscape(id) + '"]');
+    if (label) label.addEventListener("click", function () {
+      api.iframe.focus();
+      api.sendEvent("focus", {});
+    });
+  }
+
+  // A form sent within a moment of the last keystroke waits for the editor's
+  // latest document. On the window, before any other submit handler.
+  window.addEventListener("submit", function (event) {
+    var form = event.target;
+    if (answered.has(form)) return;
+    var late = Array.from(new Set(Array.from(pending).concat(Array.from(focused)))).filter(function (api) {
+      if (!api.marker.isConnected) forget(api);
+      return api.form === form && api.marker.isConnected;
+    });
+    if (!late.length) return;
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    if (asking.has(form)) return;
+    asking.add(form);
+    var submitter = event.submitter;
+    Promise.allSettled(late.map(function (api) {
+      return api.request("requestSave").then(function (result) {
+        showNote(api, "not-sent", false);
+        writeArticle(api, result.doc);
+      })["catch"](function (err) {
+        showNote(api, "not-sent", true);
+        throw err;
+      });
+    })).then(function (results) {
+      asking["delete"](form);
+      if (results.some(function (r) { return r.status === "rejected"; })) return;
+      answered.add(form);
+      try {
+        form.requestSubmit(submitter && submitter.form === form && !submitter.disabled ? submitter : undefined);
+      } finally {
+        answered["delete"](form);
+      }
+    });
+  }, true);
+
+  // Mod-S in the frame does what the form's own submit button does.
+  function submitForm(form) {
+    var button = form && Array.from(form.elements).find(function (el) { return el.type === "submit"; });
+    if (button && !button.disabled) form.requestSubmit(button);
   }
 
   function writeHiddenFields(api, doc, markdown) {
@@ -154,6 +239,7 @@
   host.register("richtext", {
     manifest: {
       entry:        EDITOR_HTML_URL,
+      cached:       /\.[0-9a-f]+\.html$/.test(EDITOR_HTML_URL),
       isolation:    "sandbox-iframe-opaque",
       sandbox:      ["allow-scripts"],
       capabilities: DEFAULT_CAPS,
@@ -170,6 +256,7 @@
           // Mirror the handshake signal + isolation probes the e2e reads.
           frame.__richtextReady = true;
           frame.__richtextProbes = params.probes || null;
+          if (isArticle(api)) setUpArticle(api);
           break;
         case "themeApplied":
           frame.__richtextTheme = params; // {scheme, sample:{--name:value}}
@@ -177,8 +264,24 @@
         case "metric":
           frame.__richtextLastMetric = params; // {p50, p99, count, …}
           break;
+        case "docPending":
+          pending.add(api);
+          break;
+        case "focusChanged":
+          if (isArticle(api)) focused[params.focused ? "add" : "delete"](api);
+          break;
+        case "submit":
+          if (isArticle(api)) submitForm(api.form);
+          break;
         case "docChanged":
-          writeHiddenFields(api, params.doc, params.markdown);
+          if (isArticle(api)) writeArticle(api, params.doc);
+          else writeHiddenFields(api, params.doc, params.markdown);
+          break;
+        case "bootError":
+          // The generic broker shows the article itself; the input still holds
+          // it, so saving the form changes nothing.
+          forget(api);
+          showNote(api, "cannot-open", true);
           break;
         case "save":
           doSave(api, params);
@@ -187,7 +290,7 @@
           doUpload(api, params);
           break;
         default:
-          // resize / focusChanged / bootError / themeChanged are handled by the
+          // resize / themeChanged are handled by the
           // generic broker; nothing richtext-specific to do.
           break;
       }

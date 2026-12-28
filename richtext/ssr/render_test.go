@@ -129,6 +129,11 @@ func TestRenderFullDoc(t *testing.T) {
 
 // --- XSS: text + attributes are escaped ----------------------------------
 
+func TestRenderHardBreak(t *testing.T) {
+	out := Render(doc(node("paragraph", nil, text("one"), node("hard_break", nil), text("two"))))
+	mustContain(t, out, "one<br>two")
+}
+
 func TestRenderEscapesText(t *testing.T) {
 	d := doc(node("paragraph", nil, text("<script>alert(1)</script> & \"quotes\" 'apos'")))
 	out := Render(d)

@@ -11,7 +11,9 @@ import (
 	"github.com/DonaldMurillo/gofastr-plugins/pluginhost"
 	"github.com/DonaldMurillo/gofastr-plugins/richtext/ssr"
 	"github.com/DonaldMurillo/gofastr/core/render"
+	"github.com/DonaldMurillo/gofastr/core/router"
 	"github.com/DonaldMurillo/gofastr/framework"
+	hostplatform "github.com/DonaldMurillo/gofastr/framework/pluginhost"
 	"github.com/DonaldMurillo/gofastr/framework/uihost"
 )
 
@@ -64,6 +66,7 @@ type Plugin struct {
 	capabilities  []string
 	saveHandler   func(ctx context.Context, req SaveRequest) error
 	uploadHandler func(ctx context.Context, req UploadRequest) (UploadResult, error)
+	uploads       bool // the app has an upload handler of its own
 
 	mu   sync.RWMutex
 	docs map[string]savedDoc // in-memory default store, keyed by DocID
@@ -138,7 +141,7 @@ func New(opts ...Option) *Plugin {
 	if p.saveHandler == nil {
 		p.saveHandler = p.memSave
 	}
-	if p.uploadHandler == nil {
+	if p.uploads = p.uploadHandler != nil; !p.uploads {
 		p.uploadHandler = p.memUpload
 	}
 	return p
@@ -157,24 +160,7 @@ func (p *Plugin) Init(app *framework.App) error {
 	// alongside it on host pages — see [UIHostOption] / the demo page.
 	pluginhost.RegisterBrokerRoute(rt)
 
-	// Client assets via the platform AssetServer (protocol-v1.md §2). Framed
-	// editor assets carry the framing/CORP/CSP relaxation; the broker adapter
-	// is a non-framed host-page script. Correct Content-Types; no-cache in dev.
-	specs := []pluginhost.AssetSpec{
-		{Name: "editor.html", ContentType: "text/html; charset=utf-8", Framed: true},
-		{Name: "editor.js", ContentType: "text/javascript; charset=utf-8", Framed: true},
-		{Name: "editor.css", ContentType: "text/css; charset=utf-8", Framed: true},
-	}
-	if p.trustedMount {
-		// Host-page (non-framed) assets for the opt-out in-page mount.
-		specs = append(specs,
-			pluginhost.AssetSpec{Name: "editor-inline.js", ContentType: "text/javascript; charset=utf-8"},
-			pluginhost.AssetSpec{Name: "editor-scoped.css", ContentType: "text/css; charset=utf-8"},
-		)
-	}
-	srv := pluginhost.NewAssetServer(framedAssets(), RoutePrefix, specs)
-	srv.AddBytes(BrokerScriptURL, "text/javascript; charset=utf-8", false, brokerJSBytes)
-	srv.Register(rt)
+	registerAssets(rt, p.trustedMount)
 
 	// RPC routes gated by the capability helper (protocol-v1.md §5/§10).
 	rt.Post(SaveURL, http.HandlerFunc(p.handleSave))
@@ -242,6 +228,31 @@ func (p *Plugin) Init(app *framework.App) error {
 		}))
 	}
 	return nil
+}
+
+func registerAssets(rt *router.Router, trustedMount bool) {
+	// Client assets via the platform AssetServer (protocol-v1.md §2). Framed
+	// editor assets carry the framing/CORP/CSP relaxation; the broker adapter
+	// is a non-framed host-page script. Correct Content-Types; no-cache in dev.
+	specs := []pluginhost.AssetSpec{
+		{Name: "editor.html", ContentType: "text/html; charset=utf-8", Framed: true},
+		{Name: "editor.js", ContentType: "text/javascript; charset=utf-8", Framed: true},
+		{Name: "editor.css", ContentType: "text/css; charset=utf-8", Framed: true},
+		{Name: licensesFile, ContentType: "text/plain; charset=utf-8"},
+	}
+	if trustedMount {
+		// Host-page (non-framed) assets for the opt-out in-page mount.
+		specs = append(specs,
+			pluginhost.AssetSpec{Name: "editor-inline.js", ContentType: "text/javascript; charset=utf-8"},
+			pluginhost.AssetSpec{Name: "editor-scoped.css", ContentType: "text/css; charset=utf-8"},
+		)
+	}
+	srv := pluginhost.NewAssetServer(framedAssets(), RoutePrefix, specs)
+	frame := composeFrame()
+	srv.AddBytes(frame.url, "text/html; charset=utf-8", true, frame.html,
+		hostplatform.WithInlineScript(frame.script), hostplatform.WithCache(hostplatform.CachePublicImmutable))
+	srv.AddBytes(BrokerScriptURL, "text/javascript; charset=utf-8", false, frame.broker)
+	srv.Register(rt)
 }
 
 // LoadDoc returns the last-saved canonical JSON for docID from the in-memory

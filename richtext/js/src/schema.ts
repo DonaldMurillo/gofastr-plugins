@@ -11,7 +11,7 @@
 // SSR renderer reads identically. Colors are named palette slots rendered as
 // `var(--richtext-fg-<slot>)` / `var(--richtext-bg-<slot>)` — NEVER raw hex.
 
-import { Schema, type NodeSpec, type MarkSpec, type Node as PMNode } from "prosemirror-model";
+import { Schema, type NodeSpec, type MarkSpec, type MarkType, type NodeType, type Node as PMNode } from "prosemirror-model";
 import { tableNodes } from "prosemirror-tables";
 
 export const SCHEMA_VERSION = "richtext-v1";
@@ -54,6 +54,18 @@ const px = (value: string | null) => (value == null || value === "" ? null : Num
 
 const doc: NodeSpec = {
   content: "block+",
+};
+
+const hard_break: NodeSpec = {
+  group: "inline",
+  inline: true,
+  selectable: false,
+  linebreakReplacement: true,
+  leafText: () => "\n",
+  parseDOM: [{ tag: "br" }],
+  toDOM() {
+    return ["br"];
+  },
 };
 
 // Text alignment (schema §1 extension): a `left`(default)/`center`/`right`/
@@ -192,7 +204,8 @@ const task_list: NodeSpec = {
   group: "block",
   content: "task_item+",
   defining: true,
-  parseDOM: [{ tag: "ul[data-type='richtext-task']" }],
+  // Before the plain list's own "ul" and "li".
+  parseDOM: [{ tag: "ul[data-type='richtext-task']", priority: 60 }],
   toDOM() {
     return ["ul", { "data-type": "richtext-task", class: "richtext-task-list" }, 0];
   },
@@ -205,6 +218,7 @@ const task_item: NodeSpec = {
   parseDOM: [
     {
       tag: "li[data-type='richtext-task-item']",
+      priority: 60,
       getAttrs: (dom) => ({ checked: dom.getAttribute("data-checked") === "true" }),
     },
   ],
@@ -293,6 +307,7 @@ const toggle: NodeSpec = {
 const toggle_summary: NodeSpec = {
   content: "inline*",
   defining: true,
+  line: "head", // see isLine in commands.ts
   parseDOM: [{ tag: "div[data-type='richtext-toggle-summary']" }],
   toDOM() {
     return [
@@ -566,40 +581,58 @@ const bgColor: MarkSpec = {
 };
 
 // ---------------------------------------------------------------------------
-export const schema = new Schema({
-  nodes: {
-    doc,
-    paragraph,
-    heading,
-    blockquote,
-    code_block,
-    divider,
-    bullet_list,
-    ordered_list,
-    list_item,
-    task_list,
-    task_item,
-    callout,
-    toggle,
-    toggle_summary,
-    content,
-    columns,
-    column,
-    image,
-    table: tableSpecs.table,
-    table_row: tableSpecs.table_row,
-    table_cell: tableSpecs.table_cell,
-    table_header: tableSpecs.table_header,
-    text,
-  },
-  marks: {
-    strong,
-    em,
-    code,
-    strike,
-    underline,
-    link,
-    textColor,
-    bgColor,
-  },
-});
+
+export const v1Nodes = {
+  doc,
+  paragraph,
+  heading,
+  blockquote,
+  code_block,
+  divider,
+  bullet_list,
+  ordered_list,
+  list_item,
+  task_list,
+  task_item,
+  callout,
+  toggle,
+  toggle_summary,
+  content,
+  columns,
+  column,
+  image,
+  table: tableSpecs.table,
+  table_row: tableSpecs.table_row,
+  table_cell: tableSpecs.table_cell,
+  table_header: tableSpecs.table_header,
+  hard_break,
+  text,
+} satisfies Record<string, NodeSpec>;
+
+export const v1Marks = {
+  strong,
+  em,
+  code,
+  strike,
+  underline,
+  link,
+  textColor,
+  bgColor,
+} satisfies Record<string, MarkSpec>;
+
+// The schema of the document being edited: richtext-v1, or the one content.ts
+// makes from what an app allows. Everything reads these three when it runs,
+// never while the module loads, and copes with a type that is not there.
+export let schema: Schema = new Schema({ nodes: v1Nodes, marks: v1Marks });
+export let nodes: Record<string, NodeType | undefined> = schema.nodes;
+export let marks: Record<string, MarkType | undefined> = schema.marks;
+
+export function useSchema(next: Schema) {
+  schema = next;
+  nodes = next.nodes;
+  marks = next.marks;
+}
+
+export function useV1Schema() {
+  useSchema(new Schema({ nodes: v1Nodes, marks: v1Marks }));
+}

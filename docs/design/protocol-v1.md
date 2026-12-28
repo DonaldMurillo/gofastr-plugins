@@ -112,6 +112,7 @@ CANNOT know when frame JS finished loading, so **the plugin speaks first.**
 | `requestSave`  | request | `{}` → result `{doc, markdown, schemaVersion}` | host pulls current doc |
 | `uploadResult` | event   | `{reqId, url}` or `{reqId, error}` | answers a `requestUpload` |
 | `teardown`     | request | `{}` → result `{}` | before iframe removal on SPA nav |
+| `focus`        | event   | `{}` | the label of an article field was clicked |
 | `hostPointerdown` | event | `{}` | host page saw a pointerdown OUTSIDE this frame; the frame dismisses open overlays (iOS WebKit delivers no frame blur for a host tap) |
 
 ### plugin → host
@@ -121,6 +122,8 @@ CANNOT know when frame JS finished loading, so **the plugin speaks first.**
 | `ready`            | event   | `{version, schemaVersion, minHeight}` | — |
 | `docChanged`       | event   | `{doc, markdown, dirty, rev}` (debounced ~300 ms) | `document:write` |
 | `save`             | event   | `{doc, markdown, schemaVersion}` | `document:write` |
+| `docPending`       | event   | `{}` | — (an article has changes not in a `docChanged` yet) |
+| `submit`           | event   | `{}` | — (Mod-S in an article: the host submits its form) |
 | `requestUpload`    | event   | `{reqId, name, type, bytes}` (`bytes` = `ArrayBuffer`) | `upload:images` |
 | `resize`           | event   | `{height}` | — |
 | `focusChanged`     | event   | `{focused}` | — |
@@ -128,6 +131,11 @@ CANNOT know when frame JS finished loading, so **the plugin speaks first.**
 
 - `docChanged` carries `doc`+`markdown` so the host mirrors the hidden fields
   with no round trip. `save` is the explicit/autosave persist signal.
+- **Article fields** (`Plugin.Field`): `init.doc` is
+  `{type:"richtext-content", doc, catalog, label}`, with the blocks and marks the
+  app allows in `catalog`. The frame sends no `markdown` and no `save`. Before the
+  form is submitted, the host sends `requestSave` to each frame that has focus or
+  a `docPending`, and submits once they have answered.
 - `requestUpload.bytes` crosses as a transferable `ArrayBuffer` (structured
   clone). The frame never fetches; the host does the authenticated upload.
 - `metric` is Phase-0-only: the editor's latency rig posts it so the host/tests
