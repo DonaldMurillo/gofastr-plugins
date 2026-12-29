@@ -57,7 +57,7 @@ func startArticles(t *testing.T) (*httptest.Server, *sql.DB) {
 	app.RegisterPlugin(editor)
 	body := editor.Field(contentui.New(contentui.Config{Blocks: []contentui.Block{{
 		Name:   "product_card",
-		Fields: []schema.Field{{Name: "sku", Type: schema.String, Required: true}},
+		Fields: []schema.Field{{Name: "sku", Type: schema.String, Required: true}, {Name: "gift", Type: schema.Bool, Required: true}},
 		Render: func(c contentui.Context) (render.HTML, error) { return render.Text(c.String("sku")), nil },
 	}}}))
 	app.Entity("posts", entity.EntityConfig{
@@ -165,7 +165,8 @@ func TestArticleField(t *testing.T) {
 	line := func(text string) string {
 		return fmt.Sprintf(`{"type":"paragraph","text":[{"text":%q}]}`, text)
 	}
-	const card = `{"type":"product_card","props":{"sku":"mug-01"}}`
+	// Nobody touches the box for "gift": a required one is saved as it shows.
+	const card = `{"type":"product_card","props":{"sku":"mug-01","gift":false}}`
 
 	open("/posts/create")
 	typed("Hello")

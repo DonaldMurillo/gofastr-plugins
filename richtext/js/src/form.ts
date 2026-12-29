@@ -152,13 +152,16 @@ function openForm(view: EditorView, opts: FormOptions) {
   const onPointer = (e: PointerEvent) => {
     if (!changed.size && !root.contains(e.target as globalThis.Node)) close();
   };
+  // A value nobody touched stays as it is. One the block needs and does not
+  // have is stored as the form shows it, such as an unchecked box.
+  const applies = (name: string) => changed.has(name) || (required.includes(name) && opts.values[name] == null);
   const apply = () => {
     for (const c of controls) {
-      c.input.setCustomValidity(changed.has(c.name) ? problem(c, c.prop) : "");
+      c.input.setCustomValidity(applies(c.name) ? problem(c, c.prop) : "");
       if (!c.input.reportValidity()) return;
     }
     close();
-    opts.onApply(Object.fromEntries(controls.filter((c) => changed.has(c.name)).map((c) => [c.name, c.read()])));
+    opts.onApply(Object.fromEntries(controls.filter((c) => applies(c.name)).map((c) => [c.name, c.read()])));
     view.focus();
   };
   const button = (label: string, look: string, press: () => void) => {
