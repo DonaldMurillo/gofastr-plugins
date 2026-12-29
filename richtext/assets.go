@@ -1,7 +1,10 @@
 package richtext
 
 import (
+	"bytes"
+	"crypto/sha256"
 	"embed"
+	"encoding/hex"
 	"io/fs"
 )
 
@@ -31,4 +34,38 @@ func framedAssets() fs.FS {
 		panic("richtext: embed assets sub: " + err.Error())
 	}
 	return sub
+}
+
+// licensesFile holds the notices of the libraries inside the editor bundles.
+const licensesFile = "licenses.txt"
+
+// editorFrame is the editor as one document. A browser downloads a script
+// file again for every sandboxed frame, but keeps the document itself, so the
+// script is inside it and its address changes with its content.
+type editorFrame struct {
+	url          string
+	html, script []byte
+	broker       []byte // host/broker.js, opening url
+}
+
+func composeFrame() editorFrame {
+	read := func(name string) []byte {
+		b, err := fs.ReadFile(framedAssets(), name)
+		if err != nil {
+			panic("richtext: " + err.Error())
+		}
+		return b
+	}
+	swap := func(in []byte, old, new string) []byte {
+		if bytes.Count(in, []byte(old)) != 1 {
+			panic("richtext: the editor assets do not have one " + old)
+		}
+		return bytes.Replace(in, []byte(old), []byte(new), 1)
+	}
+	f := editorFrame{script: read("editor.js")}
+	f.html = swap(read("editor.html"), `<script src="./editor.js"></script>`, "<script>"+string(f.script)+"</script>")
+	sum := sha256.Sum256(f.html)
+	f.url = RoutePrefix + "/editor." + hex.EncodeToString(sum[:8]) + ".html"
+	f.broker = swap(brokerJSBytes, `"`+EditorHTMLURL+`"`, `"`+f.url+`"`)
+	return f
 }

@@ -18,7 +18,9 @@ import { Node as PMNode } from "prosemirror-model";
 import type { ResolvedPos } from "prosemirror-model";
 import { schema, SCHEMA_VERSION, PROTOCOL_VERSION } from "./schema.ts";
 import { serializeMarkdown, parseMarkdown } from "./markdown.ts";
-import { buildPlugins } from "./plugins.ts";
+import { buildPlugins, withLastParagraph } from "./plugins.ts";
+import { catalog, holdsAll, isContentInit, useCatalog, type ContentInit } from "./content.ts";
+import { setFormUpload } from "./form.ts";
 import {
   sendEvent,
   createRouter,
@@ -29,7 +31,8 @@ import {
 import type { Envelope } from "./protocol.ts";
 import { applyTokens, applyScheme, sampleAppliedTokens } from "./theme.ts";
 import { metrics, startSample } from "./metrics.ts";
-import { uiPlugins, setSlashImageHook, setSlashItemFilter, setOverlayChangedHook, setOverlayParent, dismissAllOverlays } from "./ui.ts";
+import { uiPlugins, setSlashImageHook, setSlashItemFilter, dismissAllOverlays } from "./ui.ts";
+import { setOverlayChangedHook, setOverlayParent } from "./dom.ts";
 import type { SlashItem } from "./ui.ts";
 import * as cmd from "./commands.ts";
 
@@ -59,17 +62,25 @@ let uploadSeq = 0;
 let trustedMounted = false; // set by mountTrusted, cleared by its destroy()
 let alertEl: HTMLElement | null = null; // shared save/upload failure banner, if shown
 let alertKind: "save" | "upload" | null = null;
-const pendingUploads = new Map<string, { name: string; type: string; pos: number }>(); // reqId -> {name, type}
+interface Upload {
+  name: string;
+  type: string;
+  pos: number;
+  /** Takes the address in place of a new image block. */
+  done?: (url: string) => void;
+}
+const pendingUploads = new Map<string, Upload>(); // by reqId
+let unsent = false; // an article has changes the host has not been sent
 
 function hasCap(name: string) {
   return capabilities.has(name);
 }
 
 function serialize() {
-  return {
-    doc: view ? view.state.doc.toJSON() : null,
-    markdown: view ? serializeMarkdown(view.state.doc) : "",
-  };
+  const doc = view ? view.state.doc.toJSON() : null;
+  // An article is saved in one format, by the form the host page holds.
+  if (catalog) return { doc };
+  return { doc, markdown: view ? serializeMarkdown(view.state.doc) : "" };
 }
 
 // ---------------------------------------------------------------------------
@@ -89,13 +100,29 @@ function stateFromInit(doc: unknown, markdown: unknown): EditorState {
   if (!pmDoc && typeof markdown === "string" && markdown.trim()) {
     pmDoc = parseMarkdown(markdown);
   }
+  return newState(pmDoc);
+}
+
+/** An article as it is stored, or an error when the editor would lose part of
+ * it: starting empty instead would replace it on the next save. */
+function stateFromArticle(init: ContentInit): EditorState {
+  if (!init.doc) return newState(null);
+  const doc = PMNode.fromJSON(schema, init.doc);
+  doc.check();
+  if (!holdsAll(init.doc, doc)) throw new Error("the editor has no place for part of this article");
+  const state = newState(doc);
+  const tr = withLastParagraph(state);
+  return tr ? state.apply(tr) : state;
+}
+
+function newState(pmDoc: PMNode | null): EditorState {
   return EditorState.create({
     // `schema` is REQUIRED when there's no initial doc (empty editor), otherwise
     // ProseMirror can't determine the top node type. When pmDoc is present the
     // schema is inferred from it, but passing it explicitly is harmless + correct.
     schema,
     doc: pmDoc || undefined, // undefined → schema default empty doc
-    plugins: buildPlugins({ onSave: onSaveShortcut, uiPlugins: uiPlugins({ onPickImage: pickImage }) }),
+    plugins: buildPlugins({ onSave: onSaveShortcut, uiPlugins: uiPlugins({ onPickImage: () => pickImage() }) }),
   });
 }
 
@@ -106,28 +133,38 @@ function dispatchTransaction(tr: Transaction) {
   if (tr.docChanged) {
     rev += 1;
     dirty = true;
+    if (catalog && !unsent) {
+      unsent = true;
+      sendEvent("docPending"); // the host asks for the document before it posts
+    }
     scheduleDocChanged();
-    scheduleAutosave();
+    if (!catalog) scheduleAutosave();
   }
 }
 
-function createView(state: EditorState): EditorView {
+function createView(state: EditorState, label: string): EditorView {
   const v = new EditorView(root, {
     state,
     dispatchTransaction,
     editable: () => hasCap("document:write"),
+    // Before ProseMirror's own paste and drop, which a listener would follow.
+    handleDOMEvents: {
+      paste: (_view, event) => onPaste(event),
+      drop: (_view, event) => onDrop(event),
+    },
     attributes: {
       role: "textbox",
       "aria-multiline": "true",
-      "aria-label": "Rich text editor",
+      "aria-label": label,
       spellcheck: "true",
     },
   });
   v.dom.addEventListener("beforeinput", onBeforeInput);
   v.dom.addEventListener("focus", () => sendEvent("focusChanged", { focused: true }));
-  v.dom.addEventListener("blur", () => sendEvent("focusChanged", { focused: false }));
-  v.dom.addEventListener("paste", onPaste);
-  v.dom.addEventListener("drop", onDrop);
+  v.dom.addEventListener("blur", () => {
+    if (unsent) emitDocChanged();
+    sendEvent("focusChanged", { focused: false });
+  });
   v.dom.addEventListener("click", onContentClick);
   v.dom.addEventListener("keydown", onDecorationKeydown);
   return v;
@@ -164,10 +201,10 @@ function currentInsertPos() {
   return $from.pos;
 }
 
-function requestImageUpload(file: File, pos?: number | null) {
+function requestImageUpload(file: File, pos?: number | null, done?: Upload["done"]) {
   if (!hasCap("upload:images")) return;
   const reqId = `p-upload-${(uploadSeq += 1)}`;
-  pendingUploads.set(reqId, { name: file.name, type: file.type, pos: pos == null ? currentInsertPos() : pos });
+  pendingUploads.set(reqId, { name: file.name, type: file.type, pos: pos == null ? currentInsertPos() : pos, done });
   file
     .arrayBuffer()
     .then((bytes) => {
@@ -209,10 +246,15 @@ const MD_HINT_RE = /(^|\n)\s{0,3}(#{1,6}\s|[-*+]\s|\d+\.\s|>\s|```|\|.*\|)/;
 
 function onPaste(event: ClipboardEvent) {
   const dt = event.clipboardData;
-  if (!view || !dt) return;
+  if (!view?.editable || !dt) return;
 
-  // 1. Image paste (capability-gated) — unchanged, highest priority.
-  if (hasCap("upload:images")) {
+  const html = dt.getData("text/html");
+  const text = dt.getData("text/plain");
+
+  // 1. Image paste (capability-gated). Office apps add a picture of the text
+  //    they copy, so HTML with words in it wins.
+  const words = html && new DOMParser().parseFromString(html, "text/html").body.textContent?.trim();
+  if (!words && hasCap("upload:images") && schema.nodes.image) {
     const seen: File[] = [];
     eachImageFile(dt, (file) => seen.push(file));
     if (seen.length) {
@@ -224,24 +266,24 @@ function onPaste(event: ClipboardEvent) {
 
   // If the clipboard carries real HTML, let ProseMirror's own parser handle it
   // (richer than our markdown heuristic). Only act on PLAIN-text clipboards.
-  const html = dt.getData("text/html");
-  const text = dt.getData("text/plain");
   if (html || !text) return;
 
-  const { from, to, empty } = view.state.selection;
+  const { from, to, empty, $from } = view.state.selection;
 
-  // 2. Paste a single URL over a non-empty selection → wrap it in a link.
+  // 2. Paste a single URL over a non-empty selection → wrap it in a link, or
+  //    paste its text where a link cannot be.
   if (!empty && SINGLE_URL_RE.test(text.trim())) {
-    const href = cmd.sanitizeHref(text.trim());
-    if (href) {
+    if (cmd.setLink({ href: text.trim() })(view.state, view.dispatch.bind(view))) {
       event.preventDefault();
-      cmd.setLink({ href })(view.state, view.dispatch.bind(view));
       return;
     }
   }
 
-  // 3. Paste markdown-looking text → parse to blocks and insert.
-  if (empty && MD_HINT_RE.test(text)) {
+  // 3. Paste markdown-looking text → parse to blocks and insert. Code and
+  //    single lines (a title, a caption) hold text only, so they take it as is.
+  const into = $from.parent;
+  const running = !into.isTextblock || into.type === schema.nodes.paragraph || into.type === schema.nodes.heading;
+  if (empty && running && MD_HINT_RE.test(text)) {
     const parsed = parseMarkdown(text);
     if (parsed && parsed.childCount) {
       event.preventDefault();
@@ -258,7 +300,8 @@ function onDrop(event: DragEvent) {
   const seen: File[] = [];
   eachImageFile(event.dataTransfer, (file) => seen.push(file));
   if (!seen.length) return;
-  event.preventDefault();
+  event.preventDefault(); // or the browser opens the file in place of the editor
+  if (!view?.editable || !schema.nodes.image) return;
   // Resolve the drop position from the pointer so the image lands there.
   const coords =
     event.clientX != null ? view!.posAtCoords({ left: event.clientX, top: event.clientY }) : null;
@@ -268,7 +311,7 @@ function onDrop(event: DragEvent) {
 
 // File-picker entry for the slash menu's "Image" item (no host DOM needed: a
 // hidden <input type=file> works inside the frame).
-function pickImage() {
+function pickImage(done?: Upload["done"]) {
   if (!hasCap("upload:images")) return;
   const input = document.createElement("input");
   input.type = "file";
@@ -277,7 +320,7 @@ function pickImage() {
   document.body.appendChild(input);
   input.addEventListener("change", () => {
     const file = input.files && input.files[0];
-    if (file) requestImageUpload(file, currentInsertPos());
+    if (file) requestImageUpload(file, currentInsertPos(), done);
     if (input.parentNode) input.parentNode.removeChild(input);
   });
   input.click();
@@ -319,8 +362,9 @@ function scheduleDocChanged() {
 
 function emitDocChanged() {
   if (!hasCap("document:write") || !view) return;
-  const { doc, markdown } = serialize();
-  sendEvent("docChanged", { doc, markdown, dirty, rev });
+  clearTimeout(docChangedTimer!);
+  unsent = false;
+  sendEvent("docChanged", { ...serialize(), dirty, rev });
   // The root is viewport-clamped (min-height 100%), so DELETING content never
   // fires the ResizeObserver — re-report here (already 300 ms debounced, off
   // the keystroke path) so the frame can shrink with the doc.
@@ -333,9 +377,8 @@ function scheduleAutosave() {
 }
 
 function emitSave() {
-  if (!hasCap("document:write") || !view) return;
-  const { doc, markdown } = serialize();
-  sendEvent("save", { doc, markdown, schemaVersion: SCHEMA_VERSION });
+  if (!hasCap("document:write") || !view || catalog) return;
+  sendEvent("save", { ...serialize(), schemaVersion: SCHEMA_VERSION });
   dirty = false;
 }
 
@@ -345,7 +388,8 @@ function onSaveShortcut() {
   flushMetrics();
   clearTimeout(docChangedTimer!);
   emitDocChanged(); // flush the mirror BEFORE clearing its timer
-  emitSave();
+  if (catalog) sendEvent("submit"); // an article is saved by its form
+  else emitSave();
   clearTimeout(autosaveTimer!);
 }
 
@@ -378,13 +422,24 @@ function handleInit(params: Record<string, unknown>) {
     emitThemeApplied(p.tokens, p.scheme);
   }
 
-  const state = stateFromInit(p.doc, p.markdown);
+  const article = isContentInit(p.doc) ? p.doc : null;
   if (view) {
     view.destroy();
     view = null;
   }
-  view = createView(state);
+  useCatalog(article && article.catalog);
+  setFormUpload(hasCap("upload:images") ? pickImage : null);
+  let state: EditorState;
+  try {
+    state = article ? stateFromArticle(article) : stateFromInit(p.doc, p.markdown);
+  } catch (err) {
+    // The host shows the article itself in place of a frame that failed.
+    sendEvent("bootError", { error: String((err as Error)?.message || err) });
+    return;
+  }
+  view = createView(state, article?.label || "Rich text editor");
   root!.setAttribute("data-readonly", String(!hasCap("document:write")));
+  root!.toggleAttribute("data-article", !!article);
 
   if (p.schemaVersion && p.schemaVersion !== SCHEMA_VERSION) {
     console.warn(
@@ -445,9 +500,8 @@ function handleRequestSave() {
     throw { code: "E_TORN_DOWN", message: "editor is not mounted" };
   }
   flushMetrics(); // §8: post metric immediately when the host requests a save
-  const { doc, markdown } = serialize();
-  dirty = false;
-  return { doc, markdown, schemaVersion: SCHEMA_VERSION };
+  dirty = unsent = false;
+  return { ...serialize(), schemaVersion: SCHEMA_VERSION };
 }
 
 // saveResult is a host→plugin EVENT answering a prior `save`: the broker relays
@@ -539,11 +593,12 @@ function handleUploadResult(params: Record<string, unknown>) {
   }
   if (!p.url || !view) return;
   clearAlert("upload"); // a good upload retracts a prior upload warning
+  if (pending?.done) return pending.done(String(p.url));
   insertImageBlock(p.url as string, pending ? pending.pos : null);
 }
 
 function insertImageBlock(src: string, pos: number | null) {
-  if (!view) return;
+  if (!view || !schema.nodes.image) return;
   const image = schema.nodes.image.create({ src });
   const tr = view.state.tr;
   let $pos: ResolvedPos | null = null;
@@ -584,7 +639,7 @@ function handleTeardown() {
 // the frame grows while an overlay is open and shrinks back when it closes.
 function overlayExtent(): number {
   let max = 0;
-  const sels = [".richtext-slash-menu", ".richtext-bubble", ".richtext-linkpop"];
+  const sels = [".richtext-slash-menu", ".richtext-bubble", ".richtext-linkpop", ".richtext-form"];
   for (const sel of sels) {
     document.querySelectorAll<HTMLElement>(sel).forEach((node) => {
       if (node.style.display === "none") return;
@@ -609,8 +664,13 @@ function contentExtent(): number {
     const r = pm.children[i].getBoundingClientRect();
     if (r.bottom > bottom) bottom = r.bottom;
   }
-  const pad = parseFloat(getComputedStyle(pm).paddingBottom) || 0;
-  return Math.ceil(bottom + pad);
+  const last = pm.lastElementChild;
+  const pad = (parseFloat(getComputedStyle(pm).paddingBottom) || 0) + ((last && parseFloat(getComputedStyle(last).marginBottom)) || 0);
+  let below = pm === root ? 0 : parseFloat(getComputedStyle(root).borderBottomWidth) || 0;
+  for (let el = pm === root ? null : pm.nextElementSibling; el; el = el.nextElementSibling) {
+    below += el.getBoundingClientRect().height; // the status bar
+  }
+  return Math.ceil(bottom + pad + below);
 }
 
 function postResize() {
@@ -710,6 +770,8 @@ export function bootFrame() {
       saveResult: handleSaveResult,
       uploadResult: handleUploadResult,
       teardown: handleTeardown,
+      // The label of an article field was clicked.
+      focus: () => view?.focus(),
       // Host page saw a pointerdown outside this frame — dismiss open overlays
       // (iOS WebKit gives the frame no blur for that; see the broker relay).
       hostPointerdown: () => {
@@ -720,8 +782,7 @@ export function bootFrame() {
     window.addEventListener("message", messageListener);
 
     // Slash-menu "Image" → in-frame file picker → requestUpload.
-    setSlashImageHook(pickImage);
-  setSlashItemFilter((it: SlashItem) => (it.needsUpload ? hasCap("upload:images") : true));
+    setSlashImageHook(() => pickImage());
     setSlashItemFilter((it: SlashItem) => (it.needsUpload ? hasCap("upload:images") : true));
     // Overlays report open/close/reposition so the frame can grow to fit them.
     setOverlayChangedHook(postResize);
@@ -807,7 +868,8 @@ export function mountTrusted(el: Element, opts: TrustedMountOptions = {}): Trust
   };
   const deliver = (msg: Envelope) => routeEnvelope(handlers, msg);
 
-  setSlashImageHook(pickImage);
+  setSlashImageHook(() => pickImage());
+  setSlashItemFilter((it: SlashItem) => (it.needsUpload ? hasCap("upload:images") : true));
   // Overlays attach inside the mount element so the scoped stylesheet reaches
   // them; they position against the real page viewport, so neither the frame
   // autosize hook nor the resize observer is needed in this mode.

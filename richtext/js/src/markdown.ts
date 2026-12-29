@@ -20,8 +20,8 @@
 
 import MarkdownIt from "markdown-it";
 import { MarkdownParser, MarkdownSerializer } from "prosemirror-markdown";
-import type { MarkdownSerializerState } from "prosemirror-markdown";
-import type { Node as PMNode, Mark } from "prosemirror-model";
+import type { MarkdownSerializerState, ParseSpec } from "prosemirror-markdown";
+import type { Node as PMNode, Mark, Schema } from "prosemirror-model";
 import { schema } from "./schema.ts";
 import { sanitizeHref } from "./commands.ts";
 
@@ -84,6 +84,12 @@ const serializer = new MarkdownSerializer(
     },
     text(state, node) {
       state.text(node.text!, !(state as AutolinkState).inAutolink);
+    },
+    hard_break(state, node, parent, index) {
+      // One at the end of its block would read back as a backslash.
+      for (let i = index + 1; i < parent.childCount; i++) {
+        if (parent.child(i).type !== node.type) return state.write("\\\n");
+      }
     },
     code_block(state, node) {
       // Pick a fence longer than any backtick run inside the code.
@@ -290,35 +296,39 @@ function tokenAttrs(tok: Tok): Record<string, string> {
   return out;
 }
 
-/** Promote a paragraph whose only child is an image to a block-level image. */
+/** Images are blocks here, so a paragraph or heading with images in it becomes
+ * the parts around them. A link or format that runs across an image is closed
+ * before it and opened again after it. */
 function promoteImages(tokens: Tok[]): Tok[] {
   const out: Tok[] = [];
   for (let i = 0; i < tokens.length; i++) {
     const t = tokens[i];
-    const next1 = tokens[i + 1];
-    const next2 = tokens[i + 2];
-    if (
-      t.type === "paragraph_open" &&
-      next2 &&
-      next2.type === "paragraph_close" &&
-      next1 &&
-      next1.type === "inline" &&
-      next1.children &&
-      next1.children.length === 1 &&
-      next1.children[0].type === "image"
-    ) {
-      const img = next1.children[0];
-      const a = tokenAttrs(img);
-      out.push({
-        type: "image",
-        attrs: Object.entries(a),
-        content: img.content || "",
-        level: t.level,
-      });
-      i += 2;
-    } else {
+    const inline = tokens[i + 1];
+    if (!/^(paragraph|heading)_open$/.test(t.type) || !inline?.children?.some((c) => c.type === "image")) {
       out.push(t);
+      continue;
     }
+    const open: Tok[] = [];
+    let part: Tok[] = [];
+    const flush = () => {
+      const closers = open.map((o) => ({ type: o.type.replace(/_open$/, "_close"), level: o.level })).reverse();
+      if (part.some((c) => (c.content || "").trim())) out.push(t, { ...inline, children: [...part, ...closers] }, tokens[i + 2]);
+      part = [...open];
+    };
+    for (const c of inline.children) {
+      if (c.type !== "image") {
+        part.push(c);
+        if (c.type.endsWith("_open")) open.push(c);
+        else if (c.type.endsWith("_close")) open.pop();
+        continue;
+      }
+      flush();
+      const link = open.find((o) => o.type === "link_open");
+      const attrs = { ...tokenAttrs(c), ...(link && { href: tokenAttrs(link).href }) };
+      out.push({ type: "image", attrs: Object.entries(attrs), content: c.content || "", level: t.level });
+    }
+    flush();
+    i += 2;
   }
   return out;
 }
@@ -428,9 +438,11 @@ function setTokenAttr(tok: Tok, name: string, value: string): void {
 }
 
 function normalizeTokens(tokens: Tok[]): Tok[] {
-  let out = promoteImages(tokens);
-  out = normalizeTables(out);
+  let out = promoteImages(normalizeTables(tokens));
   out = normalizeTaskLists(out);
+  if (!schema.marks.code) {
+    for (const t of out) for (const c of t.children || []) if (c.type === "code_inline") c.type = "text";
+  }
   return out;
 }
 
@@ -443,7 +455,7 @@ const normalizedTokenizer = {
   },
 } as unknown as MarkdownIt;
 
-const parser = new MarkdownParser(schema, normalizedTokenizer, {
+const TOKENS: Record<string, ParseSpec> = {
   paragraph: { block: "paragraph" },
   heading: { block: "heading", getAttrs: (tok) => ({ level: Number(tok.tag.slice(1)) }) },
   blockquote: { block: "blockquote" },
@@ -471,6 +483,7 @@ const parser = new MarkdownParser(schema, normalizedTokenizer, {
         alt: tok.content || "",
         title: a.title || null,
         width: null,
+        href: sanitizeHref(a.href) || null,
       };
     },
   },
@@ -495,11 +508,31 @@ const parser = new MarkdownParser(schema, normalizedTokenizer, {
   // HTML we can't map: ignore the tags, keep text content
   html_block: { ignore: true, noCloseToken: true },
   html_inline: { ignore: true, noCloseToken: true },
-});
+  hardbreak: { node: "hard_break" },
+};
+
+let built: { schema: Schema; parser: MarkdownParser } | null = null;
+
+/** The parser for the current schema. What the schema has no place for keeps
+ * its text: a heading or a code block becomes a paragraph. */
+function currentParser(): MarkdownParser {
+  if (built?.schema === schema) return built.parser;
+  const tokens = Object.fromEntries(
+    Object.entries(TOKENS).map(([name, spec]): [string, ParseSpec] => {
+      const missing = (spec.block || spec.node) && !schema.nodes[(spec.block || spec.node)!];
+      if (missing && ["heading", "code_block", "fence"].includes(name)) return [name, { block: "paragraph", noCloseToken: spec.noCloseToken }];
+      if (missing || (spec.mark && !schema.marks[spec.mark])) return [name, { ignore: true, noCloseToken: spec.noCloseToken || !!spec.node }];
+      return [name, spec];
+    })
+  );
+  if (!schema.marks.code) delete tokens.code_inline;
+  built = { schema, parser: new MarkdownParser(schema, normalizedTokenizer, tokens) };
+  return built.parser;
+}
 
 export function parseMarkdown(text: unknown): PMNode | null {
   try {
-    const doc = parser.parse(String(text || ""));
+    const doc = currentParser().parse(String(text || ""));
     return doc || null;
   } catch (err) {
     console.warn("[richtext] markdown parse failed:", err);

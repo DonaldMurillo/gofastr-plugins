@@ -11,12 +11,15 @@
 // a11y: toolbar buttons carry role/aria-label/aria-pressed; the slash menu is a
 // listbox with options; toggles expose aria-expanded; all are keyboard-navigable.
 
-import { Plugin, PluginKey } from "prosemirror-state";
+import { NodeSelection, Plugin, PluginKey } from "prosemirror-state";
 import type { EditorState, Command } from "prosemirror-state";
 import type { EditorView } from "prosemirror-view";
 import type { Node as PMNode, ResolvedPos } from "prosemirror-model";
 import * as cmd from "./commands.ts";
-import { COLOR_SLOTS } from "./schema.ts";
+import { COLOR_SLOTS, marks, nodes } from "./schema.ts";
+import { OWN, catalog, formBlock, type BlockInfo as CatalogBlock, type MarkInfo } from "./content.ts";
+import { blockFormPlugin, editBlock, insertWithForm, pressMark } from "./form.ts";
+import { activate, el, icon, notifyOverlayChanged, overlayParent, place, run } from "./dom.ts";
 
 const slashKey = new PluginKey("richtext-slash");
 const bubbleKey = new PluginKey("richtext-bubble");
@@ -25,40 +28,6 @@ const toolbarKey = new PluginKey("richtext-toolbar");
 const statusKey = new PluginKey("richtext-status");
 const blockCtlKey = new PluginKey("richtext-blockctl");
 
-// ---------------------------------------------------------------------------
-// Tiny DOM helpers
-
-// Attribute bag for el(): class/style/html plus aria-* / data-* / any attribute.
-type ElAttrs = Record<string, unknown>;
-type ElChild = HTMLElement | string | null | undefined;
-
-function el<K extends keyof HTMLElementTagNameMap>(
-  tag: K,
-  attrs: ElAttrs | null,
-  ...children: ElChild[]
-): HTMLElementTagNameMap[K] {
-  const node = document.createElement(tag);
-  if (attrs) {
-    for (const k in attrs) {
-      const v = attrs[k];
-      if (v == null || v === false) continue;
-      if (k === "class") node.className = v as string;
-      else if (k === "style" && typeof v === "object") Object.assign(node.style, v);
-      else if (k === "html") node.innerHTML = v as string;
-      else node.setAttribute(k, v === true ? "" : String(v));
-    }
-  }
-  for (const c of children) {
-    if (c == null) continue;
-    node.appendChild(typeof c === "string" ? document.createTextNode(c) : c);
-  }
-  return node;
-}
-
-function icon(svg: string) {
-  return el("span", { class: "richtext-ico", html: svg });
-}
-
 // Minimal line-style SVGs (no external resources; kept tiny).
 const ICON = {
   bold: '<svg viewBox="0 0 16 16"><path d="M4 3h4.5a2.5 2.5 0 0 1 0 5H4zm0 5h5a2.5 2.5 0 0 1 0 5H4z"/></svg>',
@@ -66,7 +35,7 @@ const ICON = {
   underline: '<svg viewBox="0 0 16 16"><path d="M4 3v5.5a4 4 0 0 0 8 0V3h-1.6v5.5a2.4 2.4 0 0 1-4.8 0V3zm0 10h8v1.4H4z"/></svg>',
   strike: '<svg viewBox="0 0 16 16"><path d="M2 7.3h12v1.4H2zM8 2c2 0 3.5.9 4 2.4l-1.5.5C10.1 4 9.3 3.4 8 3.4S5.9 4 5.9 5c0 .8.6 1.2 2 1.6H5.3C4.6 5.8 4.4 5 4.4 5c0-1.8 1.6-3 3.6-3zm0 9.6c1.5 0 2.6-.6 3-1.8l1.5.4c-.6 1.7-2.2 2.8-4.5 2.8-2 0-3.6-1-4-2.6h1.6c.3.8 1.2 1.2 2.4 1.2z"/></svg>',
   code: '<svg viewBox="0 0 16 16"><path d="M5.5 4 2 8l3.5 4 1-1L4 8l2.5-3zm5 0L9 5l2.5 3L9 11l1.5 1L14 8z"/></svg>',
-  link: '<svg viewBox="0 0 16 16"><path d="M6.5 9.5l3-3M7 11l-1 1a2.8 2.8 0 0 1-4-4l1.5-1.5M9 5l1-1a2.8 2.8 0 0 1 4 4L13.5 9.5"/></svg>',
+  link: '<svg viewBox="0 0 16 16"><path fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" d="M6.5 9.5l3-3M7 11l-1 1a2.8 2.8 0 0 1-4-4l1.5-1.5M9 5l1-1a2.8 2.8 0 0 1 4 4L13.5 9.5"/></svg>',
   text: '<svg viewBox="0 0 16 16"><path d="M3 4h10v1.5H9V13H7V5.5H3z"/></svg>',
   highlight: '<svg viewBox="0 0 16 16"><path d="M9.5 2 14 6.5 8 12.5l-3 .5.5-3zM3 13.5h6V15H3z"/></svg>',
   undo: '<svg viewBox="0 0 16 16"><path d="M6 4L3 7l3 3V8h4a3 3 0 0 1 0 6H6v-1.5h4a1.5 1.5 0 0 0 0-3H6V4z"/></svg>',
@@ -74,51 +43,10 @@ const ICON = {
   alignLeft: '<svg viewBox="0 0 16 16"><path d="M2 3h12v1.6H2zM2 6.7h8v1.6H2zM2 10.4h12v1.6H2z"/></svg>',
   alignCenter: '<svg viewBox="0 0 16 16"><path d="M2 3h12v1.6H2zM4 6.7h8v1.6H4zM2 10.4h12v1.6H2z"/></svg>',
   alignRight: '<svg viewBox="0 0 16 16"><path d="M2 3h12v1.6H2zM6 6.7h8v1.6H6zM2 10.4h12v1.6H2z"/></svg>',
+  subscript: '<svg viewBox="0 0 16 16"><path d="M2 3h1.9l2.2 3.2L8.300 3h1.900L7.100 7.400 10.400 12H8.500L6.100 8.600 3.700 12H1.800l3.300-4.600zM11 11.300c.1-1 .9-1.600 1.900-1.600 1.100 0 1.900.6 1.900 1.600 0 .8-.5 1.200-1.200 1.700l-.7.500h2v1H11v-.9l1.800-1.400c.5-.3.7-.5.700-.9 0-.3-.2-.5-.6-.5s-.7.2-.7.600z"/></svg>',
+  superscript: '<svg viewBox="0 0 16 16"><path d="M2 5h1.900l2.200 3.200L8.300 5h1.900L7.100 9.400 10.400 14H8.500L6.100 10.600 3.700 14H1.800l3.300-4.600zM11 3.300c.1-1 .9-1.600 1.900-1.600 1.100 0 1.900.6 1.900 1.600 0 .8-.5 1.200-1.200 1.700l-.7.500h2v1H11v-.9l1.800-1.400c.5-.3.7-.5.700-.9 0-.3-.2-.5-.6-.5s-.7.2-.7.600z"/></svg>',
   clear: '<svg viewBox="0 0 16 16"><path d="M4 3h9v1.6H9.3l-1.7 6.8H6L7.7 4.6H4zM3 12.4l9.5.0v1.3H3z"/><path d="M11.5 10.5l2.5 2.5-1 1-2.5-2.5z"/></svg>',
 };
-
-// Apply a ProseMirror COMMAND (state, dispatch, view) => bool to the view.
-// Callers holding a factory must invoke it first: run(view, factory()).
-// (Guessing factory-vs-command here is impossible — both are functions — and
-// the old heuristic double-invoked commands, silently breaking every bubble
-// toolbar button and the heading slash items.)
-// Where floating overlays attach. Default: the frame's own document.body. The
-// trusted in-page mount points this at the scoped wrapper so the overlays stay
-// inside the `.gofastr-richtext-trusted` CSS scope (they are position:fixed, so
-// layout is unaffected — only style scoping and containment change).
-let overlayParentRef: HTMLElement | null = null;
-export function setOverlayParent(el: HTMLElement | null) {
-  overlayParentRef = el;
-}
-function overlayParent(): HTMLElement {
-  return overlayParentRef || document.body;
-}
-
-function run(view: EditorView, command: Command) {
-  command(view.state, view.dispatch.bind(view), view);
-  view.focus();
-}
-
-/** Anchor rectangle edges used to place a floating overlay. */
-interface PlaceCoords {
-  left: number;
-  top: number;
-  bottom: number;
-}
-
-// Position a fixed-position overlay at coords, clamping to the viewport.
-function place(elNode: HTMLElement, { left, top, bottom }: PlaceCoords, prefer = "below", gap = 6) {
-  const vw = window.innerWidth;
-  const vh = window.innerHeight;
-  const r = elNode.getBoundingClientRect();
-  let x = left - r.width / 2;
-  x = Math.max(8, Math.min(x, vw - r.width - 8));
-  let y = prefer === "below" ? bottom + gap : top - r.height - gap;
-  if (y + r.height > vh - 8) y = top - r.height - gap;
-  if (y < 8) y = bottom + gap;
-  elNode.style.left = `${Math.round(x)}px`;
-  elNode.style.top = `${Math.round(y)}px`;
-}
 
 // ---------------------------------------------------------------------------
 // Slash menu
@@ -130,6 +58,12 @@ interface SlashItem {
   /** Command FACTORY — run() invokes it once to get the command (see NOTE below). */
   run: () => Command;
   needsUpload?: boolean;
+  /** The node type the item makes; without it in the schema, no item. */
+  needs?: string;
+  /** Its block in the catalog, for the label an app gave it. */
+  block?: string;
+  /** Takes the place of run: the item asks for properties first. */
+  open?: (view: EditorView) => void;
 }
 
 const SLASH_ITEMS: SlashItem[] = [
@@ -138,21 +72,21 @@ const SLASH_ITEMS: SlashItem[] = [
   // command) — run() invokes it once before applying. Storing a pre-invoked
   // command here (e.g. cmd.setHeading(1)) makes run() call the command with
   // no state and it throws instead of applying.
-  { title: "Heading 1", sub: "Big section title", kw: "h1 heading title", run: () => cmd.setHeading(1) },
-  { title: "Heading 2", sub: "Medium section title", kw: "h2 heading", run: () => cmd.setHeading(2) },
-  { title: "Heading 3", sub: "Small section title", kw: "h3 heading", run: () => cmd.setHeading(3) },
-  { title: "Heading 4", sub: "", kw: "h4 heading", run: () => cmd.setHeading(4) },
-  { title: "Bulleted list", sub: "Simple bullet list", kw: "bullet ul list", run: cmd.toggleBulletList },
-  { title: "Numbered list", sub: "Ordered list", kw: "number ol ordered list", run: cmd.toggleOrderedList },
-  { title: "To-do list", sub: "Checkable tasks", kw: "task todo check list", run: cmd.toggleTaskList },
-  { title: "Quote", sub: "Capture a quote", kw: "blockquote quote cite", run: cmd.toggleBlockquote },
-  { title: "Code", sub: "Fenced code block", kw: "code fence pre", run: cmd.setCodeBlock },
-  { title: "Divider", sub: "Horizontal rule", kw: "divider hr rule separator", run: cmd.insertDivider },
-  { title: "Callout", sub: "Info / warn / note box", kw: "callout info warn note admonition", run: cmd.insertCallout },
-  { title: "Toggle", sub: "Collapsible block", kw: "toggle collapsible details summary", run: cmd.insertToggle },
-  { title: "Columns", sub: "Two-column layout", kw: "columns two layout", run: cmd.insertColumns },
-  { title: "Table", sub: "Insert a 3×3 table", kw: "table grid cell", run: cmd.insertTable },
-  { title: "Image", sub: "Upload an image", kw: "image picture upload photo", run: () => cmd.noop(), needsUpload: true },
+  { title: "Heading 1", sub: "Big section title", kw: "h1 heading title", run: () => cmd.setHeading(1), needs: "heading" },
+  { title: "Heading 2", sub: "Medium section title", kw: "h2 heading", run: () => cmd.setHeading(2), needs: "heading" },
+  { title: "Heading 3", sub: "Small section title", kw: "h3 heading", run: () => cmd.setHeading(3), needs: "heading" },
+  { title: "Heading 4", sub: "", kw: "h4 heading", run: () => cmd.setHeading(4), needs: "heading" },
+  { title: "Bulleted list", sub: "Simple bullet list", kw: "bullet ul list", run: cmd.toggleBulletList, needs: "bullet_list" },
+  { title: "Numbered list", sub: "Ordered list", kw: "number ol ordered list", run: cmd.toggleOrderedList, needs: "ordered_list" },
+  { title: "To-do list", sub: "Checkable tasks", kw: "task todo check list", run: cmd.toggleTaskList, needs: "task_list" },
+  { title: "Quote", sub: "Capture a quote", kw: "blockquote quote cite", run: cmd.toggleBlockquote, needs: "blockquote", block: "quote" },
+  { title: "Code", sub: "Fenced code block", kw: "code fence pre", run: cmd.setCodeBlock, needs: "code_block", block: "code" },
+  { title: "Divider", sub: "Horizontal rule", kw: "divider hr rule separator", run: cmd.insertDivider, needs: "divider", block: "divider" },
+  { title: "Callout", sub: "A box that stands out", kw: "callout info warn note admonition", run: cmd.insertCallout, needs: "callout", block: "callout" },
+  { title: "Toggle", sub: "Collapsible block", kw: "toggle collapsible details summary", run: cmd.insertToggle, needs: "toggle", block: "toggle" },
+  { title: "Columns", sub: "Two-column layout", kw: "columns two layout", run: cmd.insertColumns, needs: "columns", block: "columns" },
+  { title: "Table", sub: "Insert a 3×3 table", kw: "table grid cell", run: cmd.insertTable, needs: "table", block: "table" },
+  { title: "Image", sub: "Upload an image", kw: "image picture upload photo", run: () => cmd.noop(), needsUpload: true, needs: "image", block: "image" },
 ];
 
 // Predicate the editor entry sets so capability-gated items (Image needs
@@ -163,9 +97,31 @@ export function setSlashItemFilter(fn: (it: SlashItem) => boolean) {
   slashItemAllowed = fn;
 }
 
+const autoLabel = (name: string) => name.charAt(0).toUpperCase() + name.slice(1).replace(/_/g, " ");
+
+/** The items this document's schema has a place for, then the app's blocks. */
+function slashItems(): SlashItem[] {
+  const info = (name?: string) => catalog?.blocks.find((b) => b.name === name);
+  const pool = SLASH_ITEMS.filter((it) => (!it.needs || nodes[it.needs]) && slashItemAllowed(it)).map((it) => {
+    const given = info(it.block);
+    return given && given.label !== autoLabel(given.name) ? { ...it, title: given.label } : it;
+  });
+  const asking = (block: CatalogBlock, type: string, sub: string, kw: string): SlashItem => ({
+    title: block.label,
+    sub,
+    kw: `${kw} ${block.name.replace(/[_-]/g, " ")}`,
+    run: cmd.noop,
+    open: (view) => insertWithForm(view, block, type),
+  });
+  const image = info("image");
+  if (image && nodes.image && !pool.some((it) => it.block === "image")) pool.push(asking(image, "image", "From an address", "picture photo"));
+  for (const block of catalog?.blocks || []) if (block.own) pool.push(asking(block, OWN + block.name, "", ""));
+  return pool;
+}
+
 function filteredItems(query: string): SlashItem[] {
   const q = query.trim().toLowerCase();
-  const pool = SLASH_ITEMS.filter(slashItemAllowed);
+  const pool = slashItems();
   if (!q) return pool;
   return pool.filter((it) => {
     return (
@@ -442,7 +398,9 @@ class SlashMenu {
     view.focus();
     view.dispatch(view.state.tr.delete(from, to));
     this.close();
-    if (it.needsUpload) {
+    if (it.open) {
+      it.open(view);
+    } else if (it.needsUpload) {
       if (typeof onPickImageRef === "function") onPickImageRef();
     } else {
       run(view, it.run()); // it.run is a factory; invoke it to get the command
@@ -479,12 +437,6 @@ export function setSlashImageHook(fn: (() => void) | null) {
   onPickImageRef = fn;
 }
 
-// Overlay-visibility hook: the editor entry registers its resize reporter here.
-// Overlays (slash menu, bubble, link editor) are position:fixed INSIDE the
-// sandboxed frame, and the frame is autosized to the document content — so an
-// overlay opening near the bottom would be clipped at the iframe edge unless
-// the frame grows to fit it. Every overlay open/close/reposition calls this so
-// the host re-measures (content height ∪ overlay extent) and resizes the frame.
 // Scroll re-anchoring: overlays are position:fixed (viewport coords). Inside
 // the sandboxed frame the viewport never scrolls, so this never fired there —
 // but the TRUSTED in-page mount lives on a scrolling page, where a fixed
@@ -511,14 +463,6 @@ export function dismissAllOverlays() {
   overlayDismissers.forEach((fn) => fn());
 }
 
-let onOverlayChangedRef: (() => void) | null = null;
-export function setOverlayChangedHook(fn: (() => void) | null) {
-  onOverlayChangedRef = fn;
-}
-function notifyOverlayChanged() {
-  if (onOverlayChangedRef) onOverlayChangedRef();
-}
-
 // ---------------------------------------------------------------------------
 // Bubble (format) toolbar
 
@@ -534,19 +478,6 @@ export function bubbleToolbarPlugin({ getColor = null }: BubbleOptions = {}) {
       ctrl = new Bubble(editorView, { getColor });
       return ctrl;
     },
-  });
-}
-
-// Wire a control so it works for BOTH mouse and keyboard. mousedown only
-// preventDefault()s (keeping the editor selection/focus — a toolbar button must
-// not steal them), and the ACTION runs on `click`. A native <button> fires
-// `click` on Enter/Space too, so this is the single path that makes the whole
-// toolbar keyboard-operable (WCAG 2.1.1) without double-invoking on mouse.
-function activate(btn: HTMLElement, onPress: () => void) {
-  btn.addEventListener("mousedown", (e) => e.preventDefault());
-  btn.addEventListener("click", (e) => {
-    e.preventDefault();
-    onPress();
   });
 }
 
@@ -569,6 +500,31 @@ function markButton(
     icon(iconSvg)
   );
   activate(btn, onPress);
+  return btn;
+}
+
+const MARK_BUTTONS = [
+  { label: "Bold", icon: ICON.bold, name: "strong" },
+  { label: "Italic", icon: ICON.italic, name: "em" },
+  { label: "Underline", icon: ICON.underline, name: "underline" },
+  { label: "Strikethrough", icon: ICON.strike, name: "strike" },
+  { label: "Inline code", icon: ICON.code, name: "code" },
+  { label: "Highlight", icon: ICON.highlight, name: "highlight" },
+  { label: "Subscript", icon: ICON.subscript, name: "subscript" },
+  { label: "Superscript", icon: ICON.superscript, name: "superscript" },
+];
+
+const ownMarks = () => (catalog?.marks || []).filter((m) => m.own);
+
+/** An app's own mark has its label for a face. */
+function ownMarkButton(view: EditorView, info: MarkInfo) {
+  const on = !!cmd.activeMark(view.state, OWN + info.name);
+  const btn = el(
+    "button",
+    { type: "button", class: "richtext-tbtn richtext-tbtn-text" + (on ? " is-active" : ""), title: info.label, "aria-pressed": on ? "true" : "false" },
+    info.label
+  );
+  activate(btn, () => pressMark(view, info, OWN + info.name, btn));
   return btn;
 }
 
@@ -635,16 +591,11 @@ class Bubble {
   update(view: EditorView, prevState: EditorState) {
     this.view = view;
     const { selection } = view.state;
-    if (
-      selection.empty ||
-      !view.editable ||
-      !view.hasFocus() ||
-      selection.from === selection.to
-    ) {
+    // A selected block has no text to format, and this would lie over it.
+    if (selection.empty || selection instanceof NodeSelection || !view.editable || !view.hasFocus()) {
       this.hide();
       return;
     }
-    // Don't show over node selections handled elsewhere (images/tables keep their own chrome).
     this.show();
     this.sync();
     this.position();
@@ -667,46 +618,28 @@ class Bubble {
     const root = this.root!;
     root.innerHTML = "";
     const v = this.view;
-    root.appendChild(
-      markButton(v, "Bold", ICON.bold, this.active("strong"), () => run(v, cmd.toggleBold()))
-    );
-    root.appendChild(
-      markButton(v, "Italic", ICON.italic, this.active("em"), () => run(v, cmd.toggleItalic()))
-    );
-    root.appendChild(
-      markButton(v, "Underline", ICON.underline, this.active("underline"), () => run(v, cmd.toggleUnderline()))
-    );
-    root.appendChild(
-      markButton(v, "Strikethrough", ICON.strike, this.active("strike"), () => run(v, cmd.toggleStrike()))
-    );
-    root.appendChild(
-      markButton(v, "Inline code", ICON.code, this.active("code"), () => run(v, cmd.toggleInlineCode()))
-    );
+    for (const m of MARK_BUTTONS) {
+      if (marks[m.name]) root.appendChild(markButton(v, m.label, m.icon, this.active(m.name), () => run(v, cmd.toggleNamed(m.name))));
+    }
     root.appendChild(el("span", { class: "richtext-tbtn-sep" }));
-    root.appendChild(
-      markButton(v, "Link", ICON.link, !!cmd.activeLinkMark(v.state), () => this.openLinkEditor())
-    );
-    // text color
-    const textOpen = this.colorOpen && this.colorKind === "text";
-    const colorBtn = el(
-      "button",
-      { type: "button", class: "richtext-tbtn" + (textOpen ? " is-active" : ""), title: "Text color", "aria-label": "Text color", "aria-haspopup": "listbox", "aria-expanded": textOpen ? "true" : "false" },
-      icon(ICON.text)
-    );
-    colorBtn.appendChild(el("span", { class: "richtext-color-bar" }));
-    activate(colorBtn, () => this.toggleColorPicker("text"));
-    root.appendChild(colorBtn);
-    // highlight
-    const bgOpen = this.colorOpen && this.colorKind === "bg";
-    const hlBtn = el(
-      "button",
-      { type: "button", class: "richtext-tbtn" + (bgOpen ? " is-active" : ""), title: "Highlight", "aria-label": "Background highlight", "aria-haspopup": "listbox", "aria-expanded": bgOpen ? "true" : "false" },
-      icon(ICON.highlight)
-    );
-    activate(hlBtn, () => this.toggleColorPicker("bg"));
-    root.appendChild(hlBtn);
-
+    if (marks.link) {
+      root.appendChild(markButton(v, "Link", ICON.link, !!cmd.activeLinkMark(v.state), () => this.openLinkEditor()));
+    }
+    ownMarks().forEach((info) => root.appendChild(ownMarkButton(v, info)));
+    if (marks.textColor) root.appendChild(this.colorButton("text", "Text color", ICON.text));
+    if (marks.bgColor) root.appendChild(this.colorButton("bg", "Highlight", ICON.highlight));
     if (this.colorOpen) this.renderColorPicker();
+  }
+  colorButton(kind: "text" | "bg", title: string, svg: string) {
+    const open = this.colorOpen && this.colorKind === kind;
+    const btn = el(
+      "button",
+      { type: "button", class: "richtext-tbtn" + (open ? " is-active" : ""), title, "aria-label": kind === "bg" ? "Background highlight" : title, "aria-haspopup": "listbox", "aria-expanded": open ? "true" : "false" },
+      icon(svg)
+    );
+    if (kind === "text") btn.appendChild(el("span", { class: "richtext-color-bar" }));
+    activate(btn, () => this.toggleColorPicker(kind));
+    return btn;
   }
   sync() {
     /* active states are recomputed in render() each update; nothing extra */
@@ -933,7 +866,7 @@ class DragHandle {
     const coords = this.view.coordsAtPos(block.start);
     const handle = this.handle!;
     handle.style.display = "flex";
-    handle.style.left = `${Math.round(coords.left - 26)}px`;
+    handle.style.left = `${Math.max(1, Math.round(coords.left - 26))}px`;
     handle.style.top = `${Math.round(coords.top - 2)}px`;
     this.currentBlock = block;
   }
@@ -949,8 +882,12 @@ class DragHandle {
     } catch (e) {
       return null;
     }
-    const depth = Math.min(1, $pos.depth);
-    if (depth < 1) return null;
+    if ($pos.depth < 1) {
+      // Over a block that holds no text: posAtCoords names it in `inside`.
+      const atom = pos.inside < 0 ? null : this.view.state.doc.nodeAt(pos.inside);
+      if (!atom) return null;
+      return { node: atom, start: pos.inside, end: pos.inside + atom.nodeSize, index: this.view.state.doc.resolve(pos.inside).index(0) };
+    }
     const node = $pos.node(1);
     const start = $pos.before(1);
     return { node, start, end: start + node.nodeSize, index: $pos.index(0) };
@@ -1053,16 +990,16 @@ export function toolbarPlugin() {
 }
 
 // Block-type <select> options → the command that applies each.
-const BLOCK_TYPES: Array<{ value: string; label: string; run: () => Command }> = [
+const BLOCK_TYPES: Array<{ value: string; label: string; run: () => Command; needs?: string }> = [
   { value: "paragraph", label: "Text", run: cmd.setParagraph },
-  { value: "h1", label: "Heading 1", run: () => cmd.setHeading(1) },
-  { value: "h2", label: "Heading 2", run: () => cmd.setHeading(2) },
-  { value: "h3", label: "Heading 3", run: () => cmd.setHeading(3) },
-  { value: "blockquote", label: "Quote", run: cmd.toggleBlockquote },
-  { value: "code_block", label: "Code", run: cmd.setCodeBlock },
-  { value: "bullet_list", label: "Bulleted list", run: cmd.toggleBulletList },
-  { value: "ordered_list", label: "Numbered list", run: cmd.toggleOrderedList },
-  { value: "task_list", label: "To-do list", run: cmd.toggleTaskList },
+  { value: "h1", label: "Heading 1", run: () => cmd.setHeading(1), needs: "heading" },
+  { value: "h2", label: "Heading 2", run: () => cmd.setHeading(2), needs: "heading" },
+  { value: "h3", label: "Heading 3", run: () => cmd.setHeading(3), needs: "heading" },
+  { value: "blockquote", label: "Quote", run: cmd.toggleBlockquote, needs: "blockquote" },
+  { value: "code_block", label: "Code", run: cmd.setCodeBlock, needs: "code_block" },
+  { value: "bullet_list", label: "Bulleted list", run: cmd.toggleBulletList, needs: "bullet_list" },
+  { value: "ordered_list", label: "Numbered list", run: cmd.toggleOrderedList, needs: "ordered_list" },
+  { value: "task_list", label: "To-do list", run: cmd.toggleTaskList, needs: "task_list" },
 ];
 
 class Toolbar {
@@ -1101,7 +1038,7 @@ class Toolbar {
 
     // Block-type selector.
     const select = el("select", { class: "richtext-tb-select", "aria-label": "Block type" }) as HTMLSelectElement;
-    BLOCK_TYPES.forEach((b) => select.appendChild(el("option", { value: b.value }, b.label)));
+    BLOCK_TYPES.filter((b) => !b.needs || nodes[b.needs]).forEach((b) => select.appendChild(el("option", { value: b.value }, b.label)));
     select.addEventListener("mousedown", () => v.focus());
     select.addEventListener("change", () => {
       const b = BLOCK_TYPES.find((x) => x.value === select.value);
@@ -1110,11 +1047,16 @@ class Toolbar {
     this.blockSelect = select;
 
     // Marks.
-    const mark = (label: string, ic: string, name: string, c: () => Command) => {
-      const b = this.tbtn(label, ic, () => run(v, c()));
-      this.buttons.push({ el: b, isActive: () => this.markActive(name) });
+    const markButtons = MARK_BUTTONS.filter((m) => marks[m.name]).map((m) => {
+      const b = this.tbtn(m.label, m.icon, () => run(v, cmd.toggleNamed(m.name)));
+      this.buttons.push({ el: b, isActive: () => this.markActive(m.name) });
       return b;
-    };
+    });
+    const own = ownMarks().map((info) => {
+      const b = ownMarkButton(v, info);
+      this.buttons.push({ el: b, isActive: () => this.markActive(OWN + info.name) });
+      return b;
+    });
 
     // Alignment.
     const align = (label: string, ic: string, a: "left" | "center" | "right") => {
@@ -1127,18 +1069,17 @@ class Toolbar {
     bar.appendChild(sep());
     bar.appendChild(group(select));
     bar.appendChild(sep());
-    bar.appendChild(
-      group(
-        mark("Bold", ICON.bold, "strong", cmd.toggleBold),
-        mark("Italic", ICON.italic, "em", cmd.toggleItalic),
-        mark("Underline", ICON.underline, "underline", cmd.toggleUnderline),
-        mark("Strikethrough", ICON.strike, "strike", cmd.toggleStrike),
-        mark("Inline code", ICON.code, "code", cmd.toggleInlineCode)
-      )
-    );
-    bar.appendChild(sep());
-    bar.appendChild(group(this.linkButton(), this.colorButton("text"), this.colorButton("bg")));
-    bar.appendChild(sep());
+    const more = [
+      marks.link ? this.linkButton() : null,
+      marks.textColor ? this.colorButton("text") : null,
+      marks.bgColor ? this.colorButton("bg") : null,
+      ...own,
+    ].filter(Boolean);
+    for (const kids of [markButtons, more]) {
+      if (!kids.length) continue;
+      bar.appendChild(group(...kids));
+      bar.appendChild(sep());
+    }
     bar.appendChild(
       group(
         align("Align left", ICON.alignLeft, "left"),
@@ -1374,6 +1315,7 @@ export function blockControlsPlugin() {
 
 class BlockControls {
   view: EditorView;
+  shown = ""; // what the bar was last drawn for
   bar: HTMLElement | null;
   onScroll: () => void;
 
@@ -1388,50 +1330,67 @@ class BlockControls {
     this.render();
   }
   reposition() {
-    if (this.bar && this.bar.style.display !== "none") this.render();
+    if (this.bar && this.bar.style.display !== "none") {
+      this.shown = "";
+      this.render();
+    }
+  }
+  /** The innermost block at the selection that has controls. */
+  target(): { node: PMNode; pos: number } | null {
+    const { selection } = this.view.state;
+    const has = (n: PMNode) =>
+      n.type.name === "table" ||
+      n.type.name === "code_block" ||
+      (!!catalog && (n.type.name.startsWith(OWN) || ["image", "callout", "toggle", "columns"].includes(n.type.name)));
+    if (selection instanceof NodeSelection && has(selection.node)) return { node: selection.node, pos: selection.from };
+    const { $from } = selection;
+    for (let d = $from.depth; d > 0; d--) if (has($from.node(d))) return { node: $from.node(d), pos: $from.before(d) };
+    return null;
   }
   render() {
-    const v = this.view;
     const bar = this.bar!;
-    const { $from } = v.state.selection;
-    // Find an enclosing table or code_block.
-    let table: { pos: number } | null = null;
-    let codePos = -1;
-    for (let d = $from.depth; d > 0; d--) {
-      const n = $from.node(d);
-      if (n.type.name === "table" && !table) table = { pos: $from.before(d) };
-      if (n.type.name === "code_block" && codePos < 0) codePos = $from.before(d);
-    }
-    if (!table && codePos < 0) {
+    const on = this.view.editable ? this.target() : null;
+    if (!on) {
+      this.shown = "";
       bar.style.display = "none";
       return;
     }
+    // Typing inside the block changes nothing here, so it costs nothing.
+    const now = `${on.pos} ${on.node.type.name} ${JSON.stringify(on.node.attrs)}`;
+    if (now === this.shown) return;
+    this.shown = now;
     bar.innerHTML = "";
-    let anchorPos: number;
-    if (codePos >= 0) {
-      anchorPos = codePos;
-      bar.appendChild(this.codeControls(codePos));
-    } else {
-      anchorPos = table!.pos;
-      bar.appendChild(this.tableControls());
-    }
+    const name = on.node.type.name;
+    if (name === "table") bar.appendChild(this.tableControls());
+    else if (name === "code_block") bar.appendChild(this.codeControls(on.pos));
+    else bar.appendChild(this.blockControls(on.node, on.pos));
     bar.style.display = "flex";
-    // Anchor above the block's top-left.
-    try {
-      const coords = v.coordsAtPos(anchorPos + 1);
-      place(bar, { left: coords.left + 40, top: coords.top, bottom: coords.top }, "above", 6);
-    } catch (e) {
+    const dom = this.view.nodeDOM(on.pos);
+    if (!(dom instanceof HTMLElement)) {
       bar.style.display = "none";
+      return;
     }
+    const box = dom.getBoundingClientRect();
+    place(bar, { left: box.right - bar.offsetWidth / 2, top: box.top, bottom: box.top }, "above", 6);
+  }
+  button(label: string, press: () => void, title = label) {
+    const b = el("button", { type: "button", class: "richtext-blockctl-btn", title, "aria-label": title }, label);
+    activate(b, press);
+    return b;
+  }
+  blockControls(node: PMNode, pos: number): HTMLElement {
+    const v = this.view;
+    const info = formBlock(node.type.name);
+    const name = info?.label || node.type.name;
+    const g = el("div", { class: "richtext-blockctl-group", role: "toolbar", "aria-label": name });
+    if (info) g.appendChild(this.button("Edit", () => editBlock(v, pos), `Edit ${name}`));
+    g.appendChild(this.button("Delete", () => run(v, cmd.deleteBlockAt(pos)), `Delete ${name}`));
+    return g;
   }
   tableControls(): HTMLElement {
     const v = this.view;
     const g = el("div", { class: "richtext-blockctl-group", role: "toolbar", "aria-label": "Table" });
-    const btn = (label: string, c: () => Command) => {
-      const b = el("button", { type: "button", class: "richtext-blockctl-btn", title: label, "aria-label": label }, label);
-      activate(b, () => run(v, c()));
-      return b;
-    };
+    const btn = (label: string, c: () => Command) => this.button(label, () => run(v, c()));
     g.appendChild(btn("+ Row", () => cmd.addRowAfter as unknown as Command));
     g.appendChild(btn("+ Col", () => cmd.addColumnAfter as unknown as Command));
     g.appendChild(btn("− Row", () => cmd.deleteRow as unknown as Command));
@@ -1446,7 +1405,7 @@ class BlockControls {
     const cur = (node && node.attrs.language) || "";
     const g = el("div", { class: "richtext-blockctl-group" });
     const sel = el("select", { class: "richtext-blockctl-select", "aria-label": "Code language" }) as HTMLSelectElement;
-    CODE_LANGS.forEach((l) => {
+    (CODE_LANGS.includes(cur) ? CODE_LANGS : [...CODE_LANGS, cur]).forEach((l) => {
       const o = el("option", { value: l }, l || "plain text") as HTMLOptionElement;
       if (l === cur) o.selected = true;
       sel.appendChild(o);
@@ -1459,6 +1418,7 @@ class BlockControls {
       v.focus();
     });
     g.appendChild(sel);
+    if (formBlock("code_block")) g.appendChild(this.button("Edit", () => editBlock(v, pos), "Edit code block"));
     return g;
   }
   destroy() {
@@ -1523,7 +1483,7 @@ export interface UiPluginsOptions {
 }
 
 export function uiPlugins(opts: UiPluginsOptions = {}) {
-  const plugins = [
+  const plugins: Plugin[] = [
     slashMenuPlugin({ onPickImage: opts.onPickImage }),
     bubbleToolbarPlugin(),
     dragHandlePlugin(),
@@ -1531,5 +1491,6 @@ export function uiPlugins(opts: UiPluginsOptions = {}) {
   if (opts.toolbar !== false) plugins.unshift(toolbarPlugin());
   if (opts.statusBar !== false) plugins.push(statusBarPlugin());
   plugins.push(blockControlsPlugin());
+  if (catalog) plugins.push(blockFormPlugin());
   return plugins;
 }

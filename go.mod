@@ -3,9 +3,9 @@ module github.com/DonaldMurillo/gofastr-plugins
 go 1.27.5
 
 require (
-	github.com/DonaldMurillo/gofastr v0.101.1-0.20261220202447-b2bc77cc4282
-	github.com/chromedp/cdproto v0.161.6
-	github.com/chromedp/chromedp v0.24.8
+	github.com/DonaldMurillo/gofastr v0.106.1-0.20261229143414-5fff50ebd566
+	github.com/chromedp/cdproto v0.162.7
+	github.com/chromedp/chromedp v0.24.9
 )
 
 require (
@@ -15,7 +15,6 @@ require (
 	github.com/go-logr/logr v1.4.4 // indirect
 	github.com/go-logr/stdr v1.2.2 // indirect
 	github.com/google/uuid v1.6.0 // indirect
-	github.com/lib/pq v1.12.3 // indirect
 	github.com/mattn/go-isatty v0.0.24 // indirect
 	github.com/ncruces/go-strftime v1.1.0 // indirect
 	github.com/remyoudompheng/bigfft v0.0.0-20230129092748-24d4a6f8daec // indirect
@@ -24,7 +23,7 @@ require (
 	go.opentelemetry.io/otel/log v1.48.0 // indirect
 	go.opentelemetry.io/otel/metric v1.48.0 // indirect
 	go.opentelemetry.io/otel/trace v1.48.0 // indirect
-	golang.org/x/crypto v0.61.0 // indirect
+	golang.org/x/crypto v0.62.0 // indirect
 	golang.org/x/mod v0.44.0 // indirect
 	golang.org/x/net v0.65.0 // indirect
 	golang.org/x/sync v0.25.0 // indirect

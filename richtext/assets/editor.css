@@ -24,7 +24,7 @@
   --color-text-muted: #5b6470;
   --color-border: #d7dde3;
   --color-primary: #2f6feb;
-  --color-primary-contrast: #ffffff;
+  --color-primary-fg: #ffffff;
   --color-selection: color-mix(in srgb, var(--color-primary, #2f6feb) 38%, transparent);
   --color-danger: #d1242f;
   --color-success: #1a7f37;
@@ -118,6 +118,19 @@ body {
   flex-direction: column;
 }
 
+/* An article is a form's field, so it gets the edge its other fields have. */
+.richtext-root[data-article] {
+  border: 1px solid var(--color-border-strong, #8c959f);
+  border-radius: var(--radii-md, 8px);
+}
+.richtext-root[data-article] :is(.richtext-toolbar-wrap, .richtext-toolbar) {
+  border-radius: calc(var(--radii-md, 8px) - 1px) calc(var(--radii-md, 8px) - 1px) 0 0;
+}
+.richtext-root[data-article] .richtext-toolbar-wrap { overflow: clip; }
+/* Room for the drag handle beside a block. */
+.richtext-root[data-article] .ProseMirror { padding-inline: 32px var(--spacing-lg, 20px); }
+.richtext-root[data-article]:focus-within { border-color: var(--color-primary, #2f6feb); }
+
 /* ---- ProseMirror contenteditable ---- */
 .ProseMirror {
   /* flex:1 0 auto — fills the frame when the doc is short (so clicking ANYWHERE
@@ -132,6 +145,8 @@ body {
   font-size: var(--text-base, 16px);
   line-height: var(--leading, 1.6);
   word-wrap: break-word;
+  white-space: pre-wrap;
+  white-space: break-spaces;
   overflow-wrap: anywhere;
 }
 
@@ -289,7 +304,7 @@ body {
   top: 1px;
   width: 4px;
   height: 8px;
-  border: solid var(--color-primary-contrast, #ffffff);
+  border: solid var(--color-primary-fg, #ffffff);
   border-width: 0 2px 2px 0;
   transform: rotate(45deg);
 }
@@ -313,6 +328,36 @@ body {
 .ProseMirror .richtext-callout-success { border-left-color: var(--color-success, #1a7f37); }
 .ProseMirror .richtext-callout-danger { border-left-color: var(--color-danger, #d1242f); }
 .ProseMirror .richtext-callout-note { border-left-color: var(--richtext-fg-purple, #8250df); }
+.ProseMirror .richtext-callout-warning { border-left-color: var(--color-warning, #b08800); }
+.ProseMirror .richtext-callout-neutral { border-left-color: var(--color-border, #d7dde3); }
+.ProseMirror .richtext-callout-title { font-weight: var(--font-weight-bold, 700); cursor: pointer; }
+
+/* ---- blocks an app wrote in Go: a head with its properties, then its text
+   and blocks ---- */
+.ProseMirror .richtext-own {
+  margin: var(--spacing-sm, 8px) 0;
+  border: 1px solid var(--color-border, #d7dde3);
+  border-radius: var(--radii-md, 8px);
+  background: var(--color-surface, #ffffff);
+}
+.ProseMirror .richtext-own-head:not(:only-child) { border-end-start-radius: 0; border-end-end-radius: 0; }
+.ProseMirror .richtext-own-head {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 var(--spacing-sm, 8px);
+  padding: var(--spacing-xs, 4px) var(--spacing-md, 12px);
+  background: var(--color-surface-soft, #f6f8fa);
+  border-radius: var(--radii-md, 8px);
+  font-size: var(--text-sm, 14px);
+  cursor: pointer;
+}
+.ProseMirror .richtext-own-name { font-weight: var(--font-weight-bold, 700); }
+.ProseMirror .richtext-own-props { color: var(--color-text-muted, #5b6470); }
+.ProseMirror .richtext-own-body { padding: var(--spacing-sm, 8px) var(--spacing-md, 12px); }
+.ProseMirror .richtext-own-body > :last-child { margin-bottom: 0; }
+.ProseMirror .richtext-own-text { margin-bottom: var(--spacing-sm, 8px); font-weight: var(--font-weight-bold, 700); }
+.ProseMirror .richtext-own-mark { border-bottom: 2px dotted var(--color-primary, #2f6feb); }
+.ProseMirror mark { background: var(--richtext-bg-yellow, #fff1a8); color: var(--richtext-mark-text, #1b1f24); }
 
 /* ---- toggle (collapsible) ---- */
 .ProseMirror .richtext-toggle {
@@ -347,11 +392,13 @@ body {
 }
 .ProseMirror .richtext-columns-2 { grid-template-columns: 1fr 1fr; }
 .ProseMirror .richtext-columns-3 { grid-template-columns: 1fr 1fr 1fr; }
+.ProseMirror .richtext-columns-any { grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); }
 .ProseMirror .richtext-column { min-width: 0; }
 @media (max-width: 640px) {
   .ProseMirror .richtext-columns,
   .ProseMirror .richtext-columns-2,
   .ProseMirror .richtext-columns-3 { grid-template-columns: 1fr; }
+  .ProseMirror .richtext-columns-any { grid-auto-flow: row; }
 }
 
 /* ---- image ---- */
@@ -363,6 +410,21 @@ body {
 }
 .ProseMirror img.ProseMirror-selectednode {
   outline: 2px solid var(--color-primary, #2f6feb);
+}
+
+.ProseMirror .richtext-figure { margin: var(--spacing-sm, 8px) 0; }
+.ProseMirror .richtext-figure > img { cursor: pointer; }
+.ProseMirror .richtext-figure > figcaption {
+  padding-top: var(--spacing-xs, 4px);
+  color: var(--color-text-muted, #5b6470);
+  font-size: var(--text-sm, 14px);
+}
+/* ProseMirror puts a lone <br> in a caption with nothing in it. */
+.ProseMirror .richtext-figure > figcaption:has(> .ProseMirror-trailingBreak:only-child)::before {
+  content: "Caption";
+  position: absolute;
+  opacity: 0.7;
+  pointer-events: none;
 }
 
 /* ---- tables (prosemirror-tables) ---- */
@@ -611,7 +673,7 @@ body {
   cursor: pointer;
 }
 .richtext-tbtn:hover { background: var(--color-surface-soft, #f6f8fa); }
-.richtext-tbtn.is-active { background: var(--color-primary, #2f6feb); color: var(--color-primary-contrast, #ffffff); }
+.richtext-tbtn.is-active { background: var(--color-primary, #2f6feb); color: var(--color-primary-fg, #ffffff); }
 .richtext-tbtn .richtext-ico svg { width: 16px; height: 16px; fill: currentColor; }
 .richtext-tbtn-sep { width: 1px; height: 20px; background: var(--color-border, #d7dde3); margin: 0 2px; }
 .richtext-color-bar {
@@ -686,6 +748,7 @@ body {
 }
 .richtext-link-apply,
 .richtext-link-remove {
+  font: inherit;
   padding: 4px var(--spacing-sm, 8px);
   border: 1px solid var(--color-border, #d7dde3);
   border-radius: var(--radii-sm, 4px);
@@ -694,7 +757,7 @@ body {
   font-size: var(--text-sm, 14px);
   cursor: pointer;
 }
-.richtext-link-apply { background: var(--color-primary, #2f6feb); color: var(--color-primary-contrast, #ffffff); border-color: var(--color-primary, #2f6feb); }
+.richtext-link-apply { background: var(--color-primary, #2f6feb); color: var(--color-primary-fg, #ffffff); border-color: var(--color-primary, #2f6feb); }
 .richtext-link-remove { color: var(--color-danger, #d1242f); }
 .richtext-link-open {
   flex: 0 0 auto;
@@ -717,6 +780,44 @@ body {
   color: var(--color-danger, #d1242f);
   font-size: var(--text-xs, 12px);
 }
+
+/* ---- the form for a block's properties ---- */
+.richtext-form {
+  position: fixed;
+  z-index: 53;
+  display: flex;
+  flex-direction: column;
+  gap: var(--spacing-sm, 8px);
+  width: min(360px, calc(100vw - 16px));
+  box-sizing: border-box;
+  padding: var(--spacing-md, 12px);
+  background: var(--color-surface, #ffffff);
+  border: 1px solid var(--color-border, #d7dde3);
+  border-radius: var(--radii-md, 8px);
+  box-shadow: var(--shadow-md, 0 4px 14px rgba(0, 0, 0, 0.12));
+}
+.richtext-form-title { font-weight: var(--font-weight-bold, 700); }
+.richtext-form-field { display: flex; flex-direction: column; gap: 2px; font-size: var(--text-sm, 14px); }
+.richtext-form-field.is-check { flex-direction: row; align-items: center; gap: var(--spacing-xs, 4px); }
+.richtext-form-input {
+  box-sizing: border-box;
+  width: 100%;
+  padding: 6px var(--spacing-sm, 8px);
+  border: 1px solid var(--color-border, #d7dde3);
+  border-radius: var(--radii-sm, 4px);
+  font: inherit;
+  background: var(--color-surface, #ffffff);
+  color: var(--color-text, #1b1f24);
+}
+.richtext-form-actions { display: flex; justify-content: flex-end; gap: var(--spacing-xs, 4px); }
+.richtext-form-actions > .richtext-link-remove { margin-right: auto; }
+.richtext-link-apply.is-quiet {
+  background: var(--color-surface, #ffffff);
+  color: var(--color-text, #1b1f24);
+  border-color: var(--color-border, #d7dde3);
+}
+.richtext-form-check { accent-color: var(--color-primary, #2f6feb); }
+.richtext-tbtn.richtext-tbtn-text { font: inherit; width: auto; padding: 0 var(--spacing-sm, 8px); font-size: var(--text-xs, 12px); }
 
 /* ---- find & replace panel ---- */
 .richtext-find-panel {
@@ -777,7 +878,7 @@ body {
 .richtext-find-btn:hover { background: var(--color-surface-soft, #f6f8fa); }
 .richtext-find-btn.is-active {
   background: var(--color-primary, #2f6feb);
-  color: var(--color-primary-contrast, #ffffff);
+  color: var(--color-primary-fg, #ffffff);
   border-color: var(--color-primary, #2f6feb);
 }
 .richtext-find-text-btn { padding: 0 var(--spacing-sm, 8px); }

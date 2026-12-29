@@ -58,6 +58,7 @@ const ModulePath = "github.com/DonaldMurillo/gofastr-plugins"
 //go:embed richtext/host
 //go:embed richtext/ssr
 //go:embed richtext/highlight-cases.json
+//go:embed richtext/article-cases.json
 //go:embed richtext/js/build.mjs
 //go:embed richtext/js/package.json
 //go:embed richtext/js/package-lock.json

@@ -4,6 +4,41 @@ All notable changes to gofastr-plugins. Follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versions are
 `0.x-phase` until the platform API stabilises.
 
+### Added — richtext edits GoFastr articles (unreleased)
+
+Needs a gofastr with `framework/contentui`.
+
+- **`Plugin.Field`** makes the editor a field for an entity's articles. They are
+  saved in GoFastr's content format and drawn by Go. Blocks and marks written in Go
+  are in the `/` menu and the toolbar, with a form for their fields.
+  `ContentFormat` is the converter on its own. See
+  [`docs/richtext-editor.md`](docs/richtext-editor.md#as-a-content-field).
+- **The browser keeps the editor.** It is now one document whose address holds a
+  hash of its content. Before, every frame downloaded it again.
+- **Line breaks.** Shift+Enter adds a `hard_break`, in the read view and in Markdown
+  too.
+- **Licence notices** of the bundled libraries are served at
+  `/__gofastr/plugin/richtext/licenses.txt`.
+
+### Security — richtext (unreleased)
+
+- ProseMirror and markdown-it are updated. The old `prosemirror-view` could run a
+  script from pasted HTML, and the old markdown-it could take very long to read some
+  texts. Paste happens inside the sandboxed frame, so only apps that use
+  `WithTrustedMount` had the first problem in their page.
+
+### Fixed — richtext (unreleased)
+
+- Buttons with a filled background had white text on white in dark mode.
+- A copied to-do list was pasted as a bulleted list.
+- The formatting toolbar no longer covers a selected block.
+- The link icon was drawn filled, and the status bar was cut off.
+- Markdown with an image inside a line, heading or table cell lost the words around the
+  image. They are kept, and so are a link and formatting that run across it.
+- Pasting Markdown added it twice, once as plain text. Pasting an address over selected
+  text replaced the text; now it makes the text a link. In code, both are pasted as they
+  are.
+
 ### Added — speech plugin (unreleased)
 
 - **`speech` plugin (on-device Whisper dictation):** adds `speech` built on

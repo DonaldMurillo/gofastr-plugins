@@ -20,7 +20,8 @@ import { gapCursor } from "prosemirror-gapcursor";
 import { dropCursor } from "prosemirror-dropcursor";
 import { baseKeymap, chainCommands } from "prosemirror-commands";
 import { tableEditing, columnResizing, goToNextCell } from "prosemirror-tables";
-import { schema } from "./schema.ts";
+import { nodes } from "./schema.ts";
+import { catalog } from "./content.ts";
 import { findReplacePlugin, openFindReplace } from "./findreplace.ts";
 import { codeHighlightPlugin } from "./codehighlight.ts";
 import * as cmd from "./commands.ts";
@@ -132,7 +133,8 @@ function buildKeys(onSave: () => void): Record<string, Command> {
     // list/task item. Without this binding, Enter falls through to
     // baseKeymap's splitBlock, which splits the PARAGRAPH inside the item
     // (two <p> in one <li>) instead of creating a new item.
-    Enter: chainCommands(enterForLists, splitItemOnEnter),
+    Enter: chainCommands(cmd.enterFromLine(), enterForLists, splitItemOnEnter),
+    "Shift-Enter": chainCommands(cmd.insertBreak(), cmd.enterFromLine()),
 
     // find & replace
     "Mod-f": (state, dispatch, view) => (view ? openFindReplace(view) : false),
@@ -140,7 +142,7 @@ function buildKeys(onSave: () => void): Record<string, Command> {
     // history
     "Mod-z": undo,
     "Mod-Shift-z": redo,
-    Backspace: chainCommands(undoInputRule, cmd.noop()),
+    Backspace: chainCommands(undoInputRule, cmd.selectFromLine()),
     "Mod-Backspace": undoInputRule,
   };
   keys[isMac ? "Mod-Shift-z" : "Mod-y"] = redo;
@@ -175,6 +177,16 @@ function placeholderPlugin(text: string): Plugin {
   }) as unknown as Plugin;
 }
 
+/** Keeps a paragraph after a last block that has no place for a cursor below
+ * it. Blank paragraphs are not saved in an article. */
+export function withLastParagraph(state: EditorState): Transaction | null {
+  const last = state.doc.lastChild;
+  if (last && ["paragraph", "heading"].includes(last.type.name)) return null;
+  return state.tr.insert(state.doc.content.size, nodes.paragraph!.create()).setMeta("addToHistory", false);
+}
+
+const lastParagraphPlugin = () => new PMPlugin({ appendTransaction: (_trs, _old, state) => withLastParagraph(state) });
+
 export function buildPlugins({ onSave, uiPlugins = [] }: { onSave: () => void; uiPlugins?: Plugin[] }): Plugin[] {
   return [
     placeholderPlugin("Type \u2018/\u2019 for blocks, or just start writing\u2026"),
@@ -190,7 +202,8 @@ export function buildPlugins({ onSave, uiPlugins = [] }: { onSave: () => void; u
     keymap(buildKeys(onSave)),
     gapCursor(),
     dropCursor({ color: "var(--color-primary, #2f6feb)", width: 2 }),
-    columnResizing(),
+    // An article has no column widths to keep.
+    ...(catalog ? [lastParagraphPlugin()] : [columnResizing()]),
     tableEditing(),
     keymap(baseKeymap),
   ];

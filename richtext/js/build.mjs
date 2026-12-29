@@ -1,17 +1,19 @@
 // Build script for the Rich Text in-frame editor bundle.
 //
-// Emits THREE committed artifacts into ../assets/ (the Go plugin go:embed's them):
+// Emits these committed artifacts into ../assets/ (the Go plugin go:embed's them):
 //   - editor.js   — single self-contained IIFE (esbuild --bundle --format=iife --minify)
 //   - editor.css  — token-only editor stylesheet (copied from frame/editor.css)
 //   - editor.html — the opaque-origin frame document (copied from frame/editor.html)
+//   - editor-inline.js, editor-scoped.css — the same for the trusted in-page mount
+//   - licenses.txt — the notices of the packages inside the bundles
 //
-// Deterministic: `npm ci && npm run build` reproduces the three files byte-for-byte
+// Deterministic: `npm ci && npm run build` reproduces the files byte-for-byte
 // for a fixed dep set (the IIFE is minified and stable; html/css are copied as-is).
 //
 // Run from this directory: `npm run build`.
 
 import { build } from "esbuild";
-import { copyFile, mkdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir, readFile, readdir, writeFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import path from "node:path";
 import { createHash } from "node:crypto";
@@ -21,9 +23,36 @@ const srcDir = path.join(here, "src");
 const frameDir = path.join(here, "frame");
 const assetsDir = path.join(here, "..", "assets");
 
+const LICENSES = "licenses.txt";
 const banner = {
-  js: "/* GoFastr Rich Text editor — protocol v1, schemaVersion richtext-v1. Built IIFE; do not edit by hand. */",
+  js: `/* GoFastr Rich Text editor — protocol v1, schemaVersion richtext-v1. Built IIFE; do not edit by hand. Third-party notices: ${LICENSES} */`,
 };
+
+// assets.go puts the script inside the frame document, where "<!--" changes
+// how the parser reads it. esbuild writes "</script" apart already.
+const inlineSafe = (js) => js.replaceAll("<!--", "\\x3c!--").replaceAll("\r", "\\r");
+
+/** The notices of the packages whose code is in the bundles. */
+async function licenses(...results) {
+  const dirs = new Set();
+  for (const result of results) {
+    for (const input of Object.keys(result.metafile.inputs)) {
+      const at = input.lastIndexOf("node_modules/");
+      if (at < 0) continue;
+      const [scope, name] = input.slice(at + "node_modules/".length).split("/");
+      dirs.add(input.slice(0, at) + "node_modules/" + (scope.startsWith("@") ? `${scope}/${name}` : scope));
+    }
+  }
+  const notices = [];
+  for (const dir of [...dirs].sort()) {
+    const pkg = JSON.parse(await readFile(path.join(here, dir, "package.json"), "utf8"));
+    const file = (await readdir(path.join(here, dir))).find((name) => /^licen[cs]e/i.test(name));
+    if (!file) throw new Error(`${pkg.name} has no licence file`);
+    const text = (await readFile(path.join(here, dir, file), "utf8")).replaceAll("\r\n", "\n").trim();
+    notices.push(`${pkg.name} ${pkg.version} (${pkg.license})\n\n${text}\n`);
+  }
+  return `The Rich Text editor includes these packages.\n\n${notices.join(`\n${"-".repeat(72)}\n\n`)}`;
+}
 
 async function main() {
   await mkdir(assetsDir, { recursive: true });
@@ -37,6 +66,8 @@ async function main() {
     platform: "browser",
     minify: true,
     write: false,
+    metafile: true,
+    absWorkingDir: here,
     legalComments: "none",
     banner,
     sourcemap: false,
@@ -45,7 +76,8 @@ async function main() {
 
   const jsOut = result.outputFiles[0];
   if (!jsOut) throw new Error("esbuild produced no output");
-  await writeFile(path.join(assetsDir, "editor.js"), jsOut.text, "utf8");
+  const js = inlineSafe(jsOut.text);
+  await writeFile(path.join(assetsDir, "editor.js"), js, "utf8");
 
   // 2/3. INLINE the stylesheet into the frame document. Serving editor.css as a
   // separate <link> subresource made it subject to the frame's CSP style-src —
@@ -76,9 +108,11 @@ async function main() {
     platform: "browser",
     minify: true,
     write: false,
+    metafile: true,
+    absWorkingDir: here,
     legalComments: "none",
     banner: {
-      js: "/* GoFastr Rich Text editor — TRUSTED in-page mount (opt-out of the sandbox; DECISIONS.md). Built IIFE; do not edit by hand. */",
+      js: "/* GoFastr Rich Text editor — TRUSTED in-page mount (opt-out of the sandbox; DECISIONS.md). Built IIFE; do not edit by hand. Third-party notices: licenses.txt */",
     },
     sourcemap: false,
     logLevel: "info",
@@ -86,6 +120,8 @@ async function main() {
   const inlineOut = inlineResult.outputFiles[0];
   if (!inlineOut) throw new Error("esbuild produced no inline output");
   await writeFile(path.join(assetsDir, "editor-inline.js"), inlineOut.text, "utf8");
+
+  await writeFile(path.join(assetsDir, LICENSES), await licenses(result, inlineResult), "utf8");
 
   // 5. Scoped stylesheet (assets/editor-scoped.css) for the trusted mount:
   // the frame stylesheet styles a whole document (html/body/:root); in-page it
@@ -95,9 +131,9 @@ async function main() {
   await writeFile(path.join(assetsDir, "editor-scoped.css"), scopedCSS, "utf8");
 
   // Report sizes for the build log.
-  const raw = Buffer.byteLength(jsOut.text, "utf8");
-  const gzip = await gzipSize(jsOut.text);
-  const hash = createHash("sha256").update(jsOut.text).digest("hex").slice(0, 12);
+  const raw = Buffer.byteLength(js, "utf8");
+  const gzip = await gzipSize(js);
+  const hash = createHash("sha256").update(js).digest("hex").slice(0, 12);
   console.log(
     `\n[built] editor.js  ${raw} B raw  ${gzip} B gzip  (iife, sha256:${hash})`
   );
