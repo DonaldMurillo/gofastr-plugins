@@ -19,13 +19,14 @@ package main
 //	status = statuses[n%4]
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
 	"io"
 	"net/http"
-	"sort"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -120,12 +121,26 @@ func (d *demoDataset) rows(_ context.Context, q datagrid.RowsQuery) (datagrid.Ro
 		}
 	}
 	filter := strings.ToLower(q.Filter)
-	idx := make([]int, 0, demoGridRows)
+	// The sort compares keys read once for each row. Building the two rows in
+	// every comparison took 4 s and more for the 100,000 of them.
+	type sortKey struct {
+		text   string
+		number float64
+	}
+	type sortRow struct {
+		n    int
+		keys []sortKey
+	}
+	matched := make([]sortRow, 0, demoGridRows)
 	for n := range demoGridRows {
+		if filter == "" && len(q.Sort) == 0 {
+			matched = append(matched, sortRow{n: n})
+			continue
+		}
+		cells := d.row(n).Cells
 		if filter != "" {
-			row := d.row(n)
 			hit := false
-			for _, v := range row.Cells {
+			for _, v := range cells {
 				if strings.Contains(strings.ToLower(v), filter) {
 					hit = true
 					break
@@ -135,51 +150,42 @@ func (d *demoDataset) rows(_ context.Context, q datagrid.RowsQuery) (datagrid.Ro
 				continue
 			}
 		}
-		idx = append(idx, n)
-	}
-	// Stable chained sort: cmp == 0 on equal keys is what makes the chain
-	// work — the NEXT key (and ultimately the stable insertion order)
-	// decides ties. Returning non-zero for equals silently disables every
-	// secondary sort key.
-	sort.SliceStable(idx, func(a, b int) bool {
-		ra, rb := d.row(idx[a]), d.row(idx[b])
-		for _, s := range q.Sort {
-			va, vb := ra.Cells[s.Field], rb.Cells[s.Field]
-			var cmp int
-			if numeric[s.Field] {
-				fa, _ := strconv.ParseFloat(va, 64)
-				fb, _ := strconv.ParseFloat(vb, 64)
-				switch {
-				case fa < fb:
-					cmp = -1
-				case fa > fb:
-					cmp = 1
-				default:
-					cmp = 0
-				}
-			} else {
-				cmp = strings.Compare(va, vb)
-			}
-			if s.Dir == "desc" {
-				cmp = -cmp
-			}
-			if cmp != 0 {
-				return cmp < 0
+		keys := make([]sortKey, len(q.Sort))
+		for i, s := range q.Sort {
+			if keys[i].text = cells[s.Field]; numeric[s.Field] {
+				keys[i].number, _ = strconv.ParseFloat(keys[i].text, 64)
 			}
 		}
-		return false
+		matched = append(matched, sortRow{n: n, keys: keys})
+	}
+	// Stable chained sort: 0 on equal keys is what makes the chain work: the
+	// NEXT key (and ultimately the stable insertion order) decides ties.
+	slices.SortStableFunc(matched, func(a, b sortRow) int {
+		for i, s := range q.Sort {
+			c := strings.Compare(a.keys[i].text, b.keys[i].text)
+			if numeric[s.Field] {
+				c = cmp.Compare(a.keys[i].number, b.keys[i].number)
+			}
+			if s.Dir == "desc" {
+				c = -c
+			}
+			if c != 0 {
+				return c
+			}
+		}
+		return 0
 	})
-	lastRow := len(idx)
-	if q.StartRow >= len(idx) {
+	lastRow := len(matched)
+	if q.StartRow >= len(matched) {
 		return datagrid.RowsPage{Rows: []datagrid.Row{}, LastRow: lastRow}, nil
 	}
 	end := q.EndRow
-	if end > len(idx) {
-		end = len(idx)
+	if end > len(matched) {
+		end = len(matched)
 	}
 	page := make([]datagrid.Row, 0, end-q.StartRow)
-	for _, n := range idx[q.StartRow:end] {
-		page = append(page, d.row(n))
+	for _, r := range matched[q.StartRow:end] {
+		page = append(page, d.row(r.n))
 	}
 	return datagrid.RowsPage{Rows: page, LastRow: lastRow}, nil
 }

@@ -8,6 +8,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -80,5 +81,36 @@ func TestDemoGridExportStoreDedupesAndCapsSize(t *testing.T) {
 		CSV:    strings.NewReader(strings.Repeat("x", demoGridMaxExportBytes)),
 	}); err != nil {
 		t.Fatalf("export at the cap refused: %v", err)
+	}
+}
+
+func TestDemoGridSortsBySeveralKeys(t *testing.T) {
+	d := &demoDataset{edits: map[string]map[string]string{"ROW-000007": {"amount": "-1"}}}
+	page, err := d.rows(context.Background(), datagrid.RowsQuery{
+		EndRow: demoGridRows, Filter: "alice", Columns: []datagrid.Column{{Field: "amount", Type: "number"}},
+		Sort: []datagrid.SortModel{{Field: "company", Dir: "desc"}, {Field: "amount", Dir: "asc"}},
+	})
+	if err != nil || page.LastRow != len(page.Rows) || len(page.Rows) != demoGridRows/16 {
+		t.Fatalf("%d of %d rows, err %v", len(page.Rows), page.LastRow, err)
+	}
+	amount := func(r datagrid.Row) float64 {
+		n, err := strconv.ParseFloat(r.Cells["amount"], 64)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	for i, b := range page.Rows[1:] {
+		a := page.Rows[i]
+		ca, cb := a.Cells["company"], b.Cells["company"]
+		if ca < cb || ca == cb && (amount(a) > amount(b) || amount(a) == amount(b) && a.ID > b.ID) {
+			t.Fatalf("%s (%s, %v) comes before %s (%s, %v)", a.ID, ca, amount(a), b.ID, cb, amount(b))
+		}
+	}
+	first, err := d.rows(context.Background(), datagrid.RowsQuery{
+		EndRow: 1, Columns: []datagrid.Column{{Field: "amount", Type: "number"}}, Sort: []datagrid.SortModel{{Field: "amount", Dir: "asc"}},
+	})
+	if err != nil || len(first.Rows) != 1 || first.Rows[0].ID != "ROW-000007" {
+		t.Errorf("an edited amount does not move its row: %+v, %v", first.Rows, err)
 	}
 }
