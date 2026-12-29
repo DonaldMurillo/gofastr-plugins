@@ -3,7 +3,7 @@ module github.com/DonaldMurillo/gofastr-plugins
 go 1.27.5
 
 require (
-	github.com/DonaldMurillo/gofastr v0.106.1-0.20261229042046-d9a249e6833d
+	github.com/DonaldMurillo/gofastr v0.106.1-0.20261229051353-ac6c96067148
 	github.com/chromedp/cdproto v0.162.7
 	github.com/chromedp/chromedp v0.24.9
 )
