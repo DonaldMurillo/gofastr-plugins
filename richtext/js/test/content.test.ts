@@ -94,6 +94,27 @@ test("Markdown a set has no place for keeps its words", () => {
 test("an image in a line of Markdown stays, and so do the words around it", () => {
   const doc = parseMarkdown("before ![cup](/i.png) after")!;
   assert.deepEqual(doc.toJSON().content.map((n: any) => n.type), ["paragraph", "image", "paragraph"]);
+  const parsed = (md: string) => {
+    const read = parseMarkdown(md)!;
+    read.check();
+    return read.toString();
+  };
+  // A link or format that runs across the image goes on after it.
+  assert.equal(parsed("[a ![x](/i.png) b](/t) c"), 'doc(paragraph(link("a ")), image, paragraph(link(" b"), " c"))');
+  assert.equal(
+    parsed("**a ![x](/i.png) *b ![y](/j.png) c*** d"),
+    'doc(paragraph(strong("a ")), image, paragraph(strong(" "), strong(em("b "))), image, paragraph(strong(em(" c")), " d"))'
+  );
+  assert.equal(parsed("## a ![x](/i.png) b"), 'doc(heading("a "), image, heading(" b"))');
+  assert.equal(
+    parsed("| a ![x](/i.png) b |\n|---|\n| ![y](/j.png) |"),
+    'doc(table(table_row(table_header(paragraph("a "), image, paragraph(" b"))), table_row(table_cell(image))))'
+  );
+  // An article's image has a place for the link around it.
+  useCatalog(cases.catalog);
+  assert.equal(parseMarkdown("[![x](/i.png)](/t)")!.firstChild!.attrs.href, "/t");
+  assert.equal(parseMarkdown("![x](/i.png)")!.firstChild!.attrs.href, null);
+  useV1Schema();
   assert.equal(parseMarkdown("one\\\ntwo")!.firstChild!.child(1).type.name, "hard_break");
   assert.equal(serializeMarkdown(parseMarkdown("one\\\ntwo")!), "one\\\ntwo");
 });

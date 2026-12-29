@@ -296,29 +296,36 @@ function tokenAttrs(tok: Tok): Record<string, string> {
   return out;
 }
 
-/** Images are blocks here, so a paragraph with images in it becomes the
- * paragraphs around them. */
+/** Images are blocks here, so a paragraph or heading with images in it becomes
+ * the parts around them. A link or format that runs across an image is closed
+ * before it and opened again after it. */
 function promoteImages(tokens: Tok[]): Tok[] {
   const out: Tok[] = [];
   for (let i = 0; i < tokens.length; i++) {
     const t = tokens[i];
     const inline = tokens[i + 1];
-    if (t.type !== "paragraph_open" || !inline?.children?.some((c) => c.type === "image")) {
+    if (!/^(paragraph|heading)_open$/.test(t.type) || !inline?.children?.some((c) => c.type === "image")) {
       out.push(t);
       continue;
     }
+    const open: Tok[] = [];
     let part: Tok[] = [];
     const flush = () => {
-      if (part.some((c) => (c.content || "").trim())) out.push(t, { ...inline, children: part }, tokens[i + 2]);
-      part = [];
+      const closers = open.map((o) => ({ type: o.type.replace(/_open$/, "_close"), level: o.level })).reverse();
+      if (part.some((c) => (c.content || "").trim())) out.push(t, { ...inline, children: [...part, ...closers] }, tokens[i + 2]);
+      part = [...open];
     };
     for (const c of inline.children) {
       if (c.type !== "image") {
         part.push(c);
+        if (c.type.endsWith("_open")) open.push(c);
+        else if (c.type.endsWith("_close")) open.pop();
         continue;
       }
       flush();
-      out.push({ type: "image", attrs: Object.entries(tokenAttrs(c)), content: c.content || "", level: t.level });
+      const link = open.find((o) => o.type === "link_open");
+      const attrs = { ...tokenAttrs(c), ...(link && { href: tokenAttrs(link).href }) };
+      out.push({ type: "image", attrs: Object.entries(attrs), content: c.content || "", level: t.level });
     }
     flush();
     i += 2;
@@ -431,8 +438,7 @@ function setTokenAttr(tok: Tok, name: string, value: string): void {
 }
 
 function normalizeTokens(tokens: Tok[]): Tok[] {
-  let out = promoteImages(tokens);
-  out = normalizeTables(out);
+  let out = promoteImages(normalizeTables(tokens));
   out = normalizeTaskLists(out);
   if (!schema.marks.code) {
     for (const t of out) for (const c of t.children || []) if (c.type === "code_inline") c.type = "text";
@@ -477,6 +483,7 @@ const TOKENS: Record<string, ParseSpec> = {
         alt: tok.content || "",
         title: a.title || null,
         width: null,
+        href: sanitizeHref(a.href) || null,
       };
     },
   },

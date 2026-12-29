@@ -33,6 +33,8 @@ Needs a gofastr with `framework/contentui`.
 - A copied to-do list was pasted as a bulleted list.
 - The formatting toolbar no longer covers a selected block.
 - The link icon was drawn filled, and the status bar was cut off.
+- Markdown with an image inside a line, heading or table cell lost the words around the
+  image. They are kept, and so are a link and formatting that run across it.
 
 ### Added — speech plugin (unreleased)
 
