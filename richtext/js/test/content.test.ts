@@ -196,6 +196,13 @@ test("a link changes from a cursor inside it, and keeps its title", () => {
   assert.deepEqual([changed.child(1).text, mark.attrs.href, mark.attrs.title, changed.childCount], ["cups", "/b", "All", 3]);
   assert.equal(run(content, 7, cmd.unsetLink()).state.doc.firstChild!.child(1).marks.length, 1);
   assert.equal(run(content, 2, cmd.setLink({ href: "/b" })).did, false);
+  // The same link again counts; text that cannot have one does not.
+  assert.equal(run(content, 5, cmd.setLink({ href: "/a" }), 9).did, true);
+  const code = [{ type: "code_block", content: [{ type: "text", text: "cups" }] }];
+  assert.equal(run(code, 1, cmd.setLink({ href: "/b" }), 5).did, false);
+  useCatalog(without("link"));
+  assert.equal(run([p("cups")], 1, cmd.setLink({ href: "/b" }), 5).did, false);
+  useV1Schema();
 });
 
 test("an address on this site stays one", () => {

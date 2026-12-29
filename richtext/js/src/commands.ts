@@ -167,7 +167,8 @@ function markedRange(state: EditorState, mark: Mark | null) {
 }
 
 /** Put a mark with these attributes on the selection, or on the text at the
- * cursor that already has it. `null` takes the mark off. */
+ * cursor that already has it. `null` takes the mark off. False when nothing
+ * there can have the mark. */
 export function setMark(name: string, attrs: Record<string, unknown> | null): Command {
   return (state, dispatch) => {
     const type = marks[name];
@@ -175,6 +176,7 @@ export function setMark(name: string, attrs: Record<string, unknown> | null): Co
     if (!type || !range) return false;
     const tr = state.tr.removeMark(range.from, range.to, type);
     if (attrs) tr.addMark(range.from, range.to, type.create(attrs));
+    if (attrs && !tr.docChanged) return false;
     if (dispatch) dispatch(tr.scrollIntoView());
     return true;
   };

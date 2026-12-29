@@ -46,7 +46,7 @@ func (s *articleScreen) RenderCtx(ctx context.Context) render.HTML {
 // app's own, edited in the forms entityui makes.
 func startArticles(t *testing.T) (*httptest.Server, *sql.DB) {
 	t.Helper()
-	db, err := sql.Open("sqlite", filepath.Join(t.TempDir(), "articles.db"))
+	db, err := sql.Open("sqlite3", filepath.Join(t.TempDir(), "articles.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -117,6 +117,11 @@ func TestArticleField(t *testing.T) {
 
 	open := func(path string) {
 		t.Helper()
+		// The database has a save before the page has the answer to it, and until
+		// then the browser asks whether to leave.
+		if !pollTrue(ctx, `!document.querySelector('[data-hui-dirty]')`, 10*time.Second) {
+			t.Fatalf("open %s: the page before it never got its save", path)
+		}
 		if err := chromedp.Do(ctx, chromedp.Navigate(srv.URL+path)); err != nil {
 			t.Fatalf("open %s: %v", path, err)
 		}
@@ -218,4 +223,45 @@ func TestArticleField(t *testing.T) {
 	time.Sleep(200 * time.Millisecond)
 	ctrlKey(ctx, t, "s", "")
 	stored("paste", every)
+
+	// Plain text pasted at the end of "ab", or over its last letter. It comes
+	// from the title box, so the clipboard has no HTML.
+	code := func(text string) string { return fmt.Sprintf(`{"type":"code","text":[{"text":%q}]}`, text) }
+	const address = "https://example.com/a"
+	for _, c := range []struct {
+		clip, before string
+		over         bool
+		want         string
+	}{
+		{"# Big", "", false, line("ab") + `,{"type":"heading","props":{"level":1},"text":[{"text":"Big"}]}`},
+		{address, "", true, `{"type":"paragraph","text":[{"text":"a"},{"text":"b","marks":[{"type":"link","props":{"href":"` + address + `"}}]}]}`},
+		{"# Big", "```", false, code("ab# Big")},
+		{address, "```", true, code("a" + address)},
+	} {
+		if _, err := db.Exec("UPDATE posts SET body = ?", article(line(""))); err != nil {
+			t.Fatal(err)
+		}
+		open("/posts/" + id)
+		if _, err := chromedp.Run(ctx, chromedp.Evaluate[json.RawMessage](`document.querySelector('input[name="title"]').select(), true`)); err != nil {
+			t.Fatal(err)
+		}
+		typed(c.clip)
+		ctrlKey(ctx, t, "a", "selectAll")
+		ctrlKey(ctx, t, "c", "copy")
+		xy := editorClickXYFrac(ctx, t, 0.6)
+		if err := chromedp.Do(ctx, chromedp.MouseClickXY(xy[0], xy[1]), chromedp.Sleep(150*time.Millisecond)); err != nil {
+			t.Fatal(err)
+		}
+		typed(c.before)
+		typed("ab")
+		if c.over {
+			if err := chromedp.Do(ctx, chromedp.KeyEvent(kb.ArrowLeft, chromedp.KeyModifiers(chromedp.ModifierShift))); err != nil {
+				t.Fatal(err)
+			}
+		}
+		ctrlKey(ctx, t, "v", "paste")
+		time.Sleep(200 * time.Millisecond)
+		ctrlKey(ctx, t, "s", "")
+		stored("paste "+c.clip+" after "+c.before+"ab", article(c.want))
+	}
 }

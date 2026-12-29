@@ -35,6 +35,9 @@ Needs a gofastr with `framework/contentui`.
 - The link icon was drawn filled, and the status bar was cut off.
 - Markdown with an image inside a line, heading or table cell lost the words around the
   image. They are kept, and so are a link and formatting that run across it.
+- Pasting Markdown added it twice, once as plain text. Pasting an address over selected
+  text replaced the text; now it makes the text a link. In code, both are pasted as they
+  are.
 
 ### Added — speech plugin (unreleased)
 

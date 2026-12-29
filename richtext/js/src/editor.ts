@@ -147,6 +147,11 @@ function createView(state: EditorState, label: string): EditorView {
     state,
     dispatchTransaction,
     editable: () => hasCap("document:write"),
+    // Before ProseMirror's own paste and drop, which a listener would follow.
+    handleDOMEvents: {
+      paste: (_view, event) => onPaste(event),
+      drop: (_view, event) => onDrop(event),
+    },
     attributes: {
       role: "textbox",
       "aria-multiline": "true",
@@ -160,8 +165,6 @@ function createView(state: EditorState, label: string): EditorView {
     if (unsent) emitDocChanged();
     sendEvent("focusChanged", { focused: false });
   });
-  v.dom.addEventListener("paste", onPaste);
-  v.dom.addEventListener("drop", onDrop);
   v.dom.addEventListener("click", onContentClick);
   v.dom.addEventListener("keydown", onDecorationKeydown);
   return v;
@@ -243,10 +246,15 @@ const MD_HINT_RE = /(^|\n)\s{0,3}(#{1,6}\s|[-*+]\s|\d+\.\s|>\s|```|\|.*\|)/;
 
 function onPaste(event: ClipboardEvent) {
   const dt = event.clipboardData;
-  if (!view || !dt) return;
+  if (!view?.editable || !dt) return;
 
-  // 1. Image paste (capability-gated) — unchanged, highest priority.
-  if (hasCap("upload:images")) {
+  const html = dt.getData("text/html");
+  const text = dt.getData("text/plain");
+
+  // 1. Image paste (capability-gated). Office apps add a picture of the text
+  //    they copy, so HTML with words in it wins.
+  const words = html && new DOMParser().parseFromString(html, "text/html").body.textContent?.trim();
+  if (!words && hasCap("upload:images") && schema.nodes.image) {
     const seen: File[] = [];
     eachImageFile(dt, (file) => seen.push(file));
     if (seen.length) {
@@ -258,24 +266,24 @@ function onPaste(event: ClipboardEvent) {
 
   // If the clipboard carries real HTML, let ProseMirror's own parser handle it
   // (richer than our markdown heuristic). Only act on PLAIN-text clipboards.
-  const html = dt.getData("text/html");
-  const text = dt.getData("text/plain");
   if (html || !text) return;
 
-  const { from, to, empty } = view.state.selection;
+  const { from, to, empty, $from } = view.state.selection;
 
-  // 2. Paste a single URL over a non-empty selection → wrap it in a link.
+  // 2. Paste a single URL over a non-empty selection → wrap it in a link, or
+  //    paste its text where a link cannot be.
   if (!empty && SINGLE_URL_RE.test(text.trim())) {
-    const href = cmd.sanitizeHref(text.trim());
-    if (href) {
+    if (cmd.setLink({ href: text.trim() })(view.state, view.dispatch.bind(view))) {
       event.preventDefault();
-      cmd.setLink({ href })(view.state, view.dispatch.bind(view));
       return;
     }
   }
 
-  // 3. Paste markdown-looking text → parse to blocks and insert.
-  if (empty && MD_HINT_RE.test(text)) {
+  // 3. Paste markdown-looking text → parse to blocks and insert. Code and
+  //    single lines (a title, a caption) hold text only, so they take it as is.
+  const into = $from.parent;
+  const running = !into.isTextblock || into.type === schema.nodes.paragraph || into.type === schema.nodes.heading;
+  if (empty && running && MD_HINT_RE.test(text)) {
     const parsed = parseMarkdown(text);
     if (parsed && parsed.childCount) {
       event.preventDefault();
@@ -292,7 +300,8 @@ function onDrop(event: DragEvent) {
   const seen: File[] = [];
   eachImageFile(event.dataTransfer, (file) => seen.push(file));
   if (!seen.length) return;
-  event.preventDefault();
+  event.preventDefault(); // or the browser opens the file in place of the editor
+  if (!view?.editable || !schema.nodes.image) return;
   // Resolve the drop position from the pointer so the image lands there.
   const coords =
     event.clientX != null ? view!.posAtCoords({ left: event.clientX, top: event.clientY }) : null;
