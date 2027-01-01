@@ -1,0 +1,33 @@
+version: 1
+primitives:
+  strict: true
+contracts:
+  complexity:
+    max: 15
+    include_tests: true
+  duplication:
+    tokens: 80
+    include_tests: true
+  rules:
+    GOFASTR1003: error
+    GOFASTR1420: error
+    GOFASTR1502: error
+    GOFASTR1703: error
+    GOFASTR1906: error
+    GOFASTR1907: error
+    GOFASTR2001: error
+    GOFASTR2003: error
+    GOFASTR2007: error
+    GOFASTR2008: error
+    GOFASTR2011: error
+    GOFASTR2012: error
+    GOFASTR2013: error
+isolation:
+  enabled: true
+  mode: worktree
+  port:
+    offset: 1000
+    range: 1000
+    scan: 20
+  services:
+  env:
