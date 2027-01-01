@@ -46,7 +46,7 @@ const trustedDemoPage = `<!doctype html>
     <a class="navlink" href="/">Sandboxed</a>
     <a class="navlink is-active" href="/__gofastr/plugin/richtext/trusted" aria-current="page">Trusted</a>
     <a class="navlink" href="/__gofastr/plugin/richtext/read?doc=demo">Read&nbsp;view</a>
-    <button type="button" class="fui-btn" id="fui-scheme-toggle" aria-label="Toggle color scheme">◐ Theme</button>
+    <button type="button" class="demo-btn" id="demo-scheme-toggle" aria-label="Toggle color scheme">◐ Theme</button>
   </nav>
 </header>
 <main>
@@ -57,7 +57,7 @@ const trustedDemoPage = `<!doctype html>
 
   <p class="optout-banner"><span aria-hidden="true">⚠️</span><span><strong>This is the explicit opt-out.</strong> The bundle runs with full page access — reserved for plugins the app owner compiles in and vouches for (<code>richtext.WithTrustedMount()</code>, host-side only, never a default).</span></p>
 
-  <form method="post" action="%s" id="fui-demo-form">
+  <form method="post" action="%s" id="demo-form">
     <section class="editor-card">
       <div class="editor-chrome" aria-hidden="true">
         <span class="dot dot-r"></span><span class="dot dot-y"></span><span class="dot dot-g"></span>
@@ -77,7 +77,7 @@ const trustedDemoPage = `<!doctype html>
         <span class="hint"><kbd>⌘S</kbd> save</span>
         <span class="hint">menus float — nothing pushes the page</span>
       </p>
-      <p><button type="submit" class="fui-btn fui-btn-primary">Save</button></p>
+      <p><button type="submit" class="demo-btn demo-btn-primary">Save</button></p>
     </div>
   </form>
 
@@ -104,15 +104,15 @@ const trustedDemoPage = `<!doctype html>
 <script>
 (function () {
   var html = document.documentElement;
-  var btn = document.getElementById('fui-scheme-toggle');
+  var btn = document.getElementById('demo-scheme-toggle');
   if (btn) {
     btn.addEventListener('click', function () {
       var next = html.dataset.colorScheme === 'dark' ? 'light' : 'dark';
       html.dataset.colorScheme = next;
-      document.cookie = 'fui-color-scheme=' + next + '; path=/; max-age=31536000; samesite=lax';
+      document.cookie = 'demo-color-scheme=' + next + '; path=/; max-age=31536000; samesite=lax';
     });
   }
-  var form = document.getElementById('fui-demo-form');
+  var form = document.getElementById('demo-form');
   if (form) form.addEventListener('submit', function (e) { e.preventDefault(); });
 
   var SAVE_URL = form ? form.getAttribute('action') : '/__gofastr/plugin/richtext/save';

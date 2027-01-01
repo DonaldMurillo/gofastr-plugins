@@ -33,7 +33,7 @@ func TestDogfoodScreenshots(t *testing.T) {
 		name, url, prep string
 	}{
 		{"editor-light.png", "/richtext", ""},
-		{"editor-dark.png", "/richtext", `document.getElementById('fui-scheme-toggle').click()`},
+		{"editor-dark.png", "/richtext", `document.getElementById('demo-scheme-toggle').click()`},
 		{"mermaid-light.png", "/mermaid", ""},
 	}
 	for _, s := range shots {

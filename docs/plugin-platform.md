@@ -432,7 +432,7 @@ func UIHostOption() uihost.Option {
 func Mount(cfg MountConfig) render.HTML {
     return pluginhost.MountMarker(pluginhost.MountConfig{
         Plugin: Name, DocID: cfg.DocID, MinHeight: cfg.MinHeight, Doc: cfg.Doc,
-        Attributes: []pluginhost.Attribute{{Name: "data-fui-plugin-for", Value: cfg.Field}},
+        Attributes: []pluginhost.Attribute{{Name: "data-myplugin-for", Value: cfg.Field}},
         Fields:     []pluginhost.Field{{Name: cfg.Field}},
     })
 }
@@ -444,7 +444,7 @@ The mount marker the broker scans for:
 <div data-fui-plugin="myplugin"
      data-fui-plugin-docid="demo"
      data-fui-plugin-minheight="240px"
-     data-fui-plugin-for="my_field"></div>
+     data-myplugin-for="my_field"></div>
 <input type="hidden" name="my_field">
 ```
 

@@ -90,7 +90,7 @@
   // ({iframe, marker, form, csrfToken, sendEvent, request}).
 
   function parseFor(marker) {
-    var raw = marker.getAttribute("data-fui-plugin-for") || "";
+    var raw = marker.getAttribute("data-monaco-for") || "";
     var parts = raw.split(",");
     return { code: (parts[0] || "").trim(), language: (parts[1] || "").trim() };
   }

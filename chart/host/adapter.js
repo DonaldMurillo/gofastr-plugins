@@ -63,7 +63,7 @@
   }
 
   function specField(marker) {
-    var raw = (marker.getAttribute("data-fui-plugin-for") || "").split(",");
+    var raw = (marker.getAttribute("data-chart-for") || "").split(",");
     var name = (raw[0] || "").trim();
     return name || "chart_spec";
   }

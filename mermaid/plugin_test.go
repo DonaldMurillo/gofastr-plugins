@@ -135,7 +135,7 @@ func TestDemoPageContainsTokensMarkerAndBroker(t *testing.T) {
 	for _, want := range []string{
 		"--color-",                                   // bridged theme tokens
 		`data-fui-plugin="mermaid"`,                  // generic mount marker
-		`data-fui-plugin-for="diagram_source"`,       // mermaid-specific hidden-field wiring
+		`data-mermaid-for="diagram_source"`,          // mermaid-specific hidden-field wiring
 		`<script src="` + pluginhost.BrokerScriptURL, // generic platform broker (loaded first)
 		`<script src="` + AdapterScriptURL,           // mermaid adapter (loaded second)
 		`data-color-scheme="light"`,                  // deterministic default scheme

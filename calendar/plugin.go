@@ -433,7 +433,7 @@ func Mount(cfg MountConfig) render.HTML {
 		// the doc into the field THIS mount named, not a hard-coded one —
 		// the datagrid rule.
 		Attributes: []pluginhost.Attribute{
-			{Name: "data-fui-plugin-field", Value: cfg.Field},
+			{Name: "data-calendar-field", Value: cfg.Field},
 		},
 		Fields: []pluginhost.Field{
 			{Name: cfg.Field},

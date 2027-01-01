@@ -4,7 +4,7 @@
  * fallback, so the frame is legible before init and matches the host palette
  * after it (protocol-v1.md §7).
  *
- * The controls mirror the host's house classes (fui-btn & friends) rebuilt
+ * The controls mirror the host's house classes (demo-btn & friends) rebuilt
  * from tokens: the class names themselves cannot cross the iframe boundary,
  * but their shape can. A browser-default control inside the frame would read
  * as a different product.
@@ -45,7 +45,7 @@ body {
   gap: 6px;
 }
 
-/* Token-rebuilt .fui-btn shape for the add buttons. */
+/* Token-rebuilt .demo-btn shape for the add buttons. */
 .fb-add-btn {
   font: inherit;
   font-size: var(--text-xs, 0.75rem);
@@ -333,7 +333,7 @@ textarea.fb-options {
   font-weight: 600;
 }
 
-/* Token-rebuilt primary .fui-btn for Save schema. */
+/* Token-rebuilt primary .demo-btn for Save schema. */
 .fb-save {
   font: inherit;
   font-size: var(--text-sm, 0.875rem);

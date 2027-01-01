@@ -2,7 +2,7 @@
   "name": "@gofastr/geomap-bundle",
   "private": true,
   "version": "0.0.0-dev",
-  "description": "Trusted host-page MapLibre GL + OpenFreeMap vector-tile bundle for the GoFastr geomap plugin. Builds a single IIFE that scans for [data-fui-geomap] mount elements on the host page and renders a MapLibre map into each (free OpenFreeMap vector tiles, no API key). MapLibre's CSS is injected by the bundle at load.",
+  "description": "Trusted host-page MapLibre GL + OpenFreeMap vector-tile bundle for the GoFastr geomap plugin. Builds a single IIFE that scans for [data-geomap] mount elements on the host page and renders a MapLibre map into each (free OpenFreeMap vector tiles, no API key). MapLibre's CSS is injected by the bundle at load.",
   "type": "module",
   "scripts": {
     "build": "npm run typecheck && node build.mjs",

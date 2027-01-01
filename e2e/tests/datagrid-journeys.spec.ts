@@ -162,8 +162,8 @@ test("mounts sandboxed (allow-scripts, no allow-same-origin) with no console err
 
   // The hidden input exists and is empty until a doc change mirrors into it
   // (the adapter resolves the field name from the marker's
-  // data-fui-plugin-field — the default is "datagrid_doc").
-  const hidden = page.locator('form#fui-demo-form input[name="datagrid_doc"]');
+  // data-datagrid-field — the default is "datagrid_doc").
+  const hidden = page.locator('form#demo-form input[name="datagrid_doc"]');
   await expect(hidden).toHaveCount(1);
 
   const errors = consoleErrors.get(page) ?? [];
@@ -306,9 +306,9 @@ test("sorting by amount reorders the whole table server-side — the first page 
   expect(lastDesc.sort).toEqual([{ field: "amount", dir: "desc" }]);
 
   // The hidden field mirrors the view state (docChanged → the adapter writes
-  // the input named by the marker's data-fui-plugin-field) — the form-submit
+  // the input named by the marker's data-datagrid-field) — the form-submit
   // round-trip the mount exists for.
-  await expect(page.locator('form#fui-demo-form input[name="datagrid_doc"]')).toHaveValue(
+  await expect(page.locator('form#demo-form input[name="datagrid_doc"]')).toHaveValue(
     /"sort":\[\{"field":"amount","dir":"desc"\}\]/,
     { timeout: 5_000 }
   );

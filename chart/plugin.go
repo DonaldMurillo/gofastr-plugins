@@ -212,13 +212,13 @@ func Mount(cfg MountConfig) render.HTML {
 		MinHeight: cfg.MinHeight,
 		Doc:       doc,
 		Attributes: []pluginhost.Attribute{
-			{Name: "data-fui-plugin-for", Value: cfg.SpecField},
+			{Name: "data-chart-for", Value: cfg.SpecField},
 		},
 		Fields: []pluginhost.Field{
 			{Name: cfg.SpecField, Value: doc},
 		},
 	})
-	return render.HTML(`<div class="gofastr-chart-ssr" data-fui-chart-ssr>`+string(ssrNode(cfg.Spec))+`</div>`) + marker
+	return render.HTML(`<div class="gofastr-chart-ssr" data-chart-ssr>`+string(ssrNode(cfg.Spec))+`</div>`) + marker
 }
 
 // ssrNode renders the spec to SVG when valid, or a visible, escaped

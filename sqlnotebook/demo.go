@@ -25,7 +25,7 @@ const (
 // Defaults to "dark", like every other demo page here, so the gallery and the
 // plugin pages open in the same scheme.
 func schemeFromCookie(r *http.Request) string {
-	if c, err := r.Cookie("fui-color-scheme"); err == nil && c.Value == "light" {
+	if c, err := r.Cookie("demo-color-scheme"); err == nil && c.Value == "light" {
 		return "light"
 	}
 	return "dark"
@@ -99,7 +99,7 @@ const demoPage = `<!doctype html>
   <nav aria-label="Demo pages">
     <a class="navlink" href="/">Gallery</a>
     <a class="navlink is-active" href="/sqlnotebook" aria-current="page">Sandboxed</a>
-    <button type="button" class="fui-btn" id="fui-scheme-toggle" aria-label="Toggle color scheme">◐ Theme</button>
+    <button type="button" class="demo-btn" id="demo-scheme-toggle" aria-label="Toggle color scheme">◐ Theme</button>
   </nav>
 </header>
 <main>
@@ -156,12 +156,12 @@ const demoPage = `<!doctype html>
 <script>
 (function () {
   var html = document.documentElement;
-  var btn = document.getElementById('fui-scheme-toggle');
+  var btn = document.getElementById('demo-scheme-toggle');
   if (btn) {
     btn.addEventListener('click', function () {
       var next = html.dataset.colorScheme === 'dark' ? 'light' : 'dark';
       html.dataset.colorScheme = next;
-      document.cookie = 'fui-color-scheme=' + next + '; path=/; max-age=31536000; samesite=lax';
+      document.cookie = 'demo-color-scheme=' + next + '; path=/; max-age=31536000; samesite=lax';
     });
   }
   // The live proof line. The adapter mirrors the bridge onto the iframe
@@ -241,10 +241,10 @@ main { width: 100%; max-width: var(--demo-measure); margin: 0 auto; padding: cla
 .hints { display: flex; flex-wrap: wrap; gap: var(--spacing-lg, 16px); color: var(--color-text-muted, #52525B); font-size: var(--text-xs, .75rem); }
 .hint { display: inline-flex; align-items: center; gap: 5px; }
 kbd { font-family: var(--font-mono, monospace); font-size: var(--text-xs, .75rem); border: 1px solid var(--color-border, #E4E4E7); border-bottom-width: 2px; border-radius: var(--radii-sm, 4px); padding: 1px 6px; background: var(--color-surface, #fff); color: var(--color-text, #18181B); }
-.fui-btn { font: inherit; font-size: var(--text-sm, .875rem); font-weight: 500; padding: 8px 16px; border: 1px solid var(--color-border, #E4E4E7); border-radius: var(--radii-md, 8px); background: var(--color-surface, #fff); color: var(--color-text, #18181B); cursor: pointer; line-height: 1.2; transition: background 150ms ease, border-color 150ms ease; }
-.fui-btn:hover { background: var(--color-surface-soft, #F4F4F5); border-color: var(--color-border-strong, #A1A1AA); }
-.fui-btn-primary { background: var(--color-primary, #e0a040); color: var(--color-primary-fg, #fff); border-color: transparent; font-weight: 600; }
-.fui-btn-primary:hover { filter: brightness(1.08); background: var(--color-primary, #e0a040); border-color: transparent; }
+.demo-btn { font: inherit; font-size: var(--text-sm, .875rem); font-weight: 500; padding: 8px 16px; border: 1px solid var(--color-border, #E4E4E7); border-radius: var(--radii-md, 8px); background: var(--color-surface, #fff); color: var(--color-text, #18181B); cursor: pointer; line-height: 1.2; transition: background 150ms ease, border-color 150ms ease; }
+.demo-btn:hover { background: var(--color-surface-soft, #F4F4F5); border-color: var(--color-border-strong, #A1A1AA); }
+.demo-btn-primary { background: var(--color-primary, #e0a040); color: var(--color-primary-fg, #fff); border-color: transparent; font-weight: 600; }
+.demo-btn-primary:hover { filter: brightness(1.08); background: var(--color-primary, #e0a040); border-color: transparent; }
 .save-row { display: flex; align-items: center; gap: var(--spacing-lg, 16px); }
 .save-status { font-size: var(--text-sm, .875rem); color: var(--color-text-muted, #52525B); }
 .save-status.is-err { color: var(--color-danger, #d1242f); }

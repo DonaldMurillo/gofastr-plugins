@@ -33,7 +33,7 @@
  * after it (protocol-v1.md §7). Zero bespoke hex; both schemes derive from
  * the same tokens.
  *
- * The toolbar controls mirror the host's house classes (fui-btn & friends)
+ * The toolbar controls mirror the host's house classes (demo-btn & friends)
  * rebuilt from tokens: the class names cannot cross the iframe boundary, but
  * their shape can. A browser-default control inside the frame would read as
  * a different product.

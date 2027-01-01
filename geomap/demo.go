@@ -172,8 +172,8 @@ main{max-width:1280px;margin:0 auto;padding:16px 20px 40px;display:grid;grid-tem
 .navlink{font-size:.875rem;text-decoration:none;color:var(--color-text-muted);padding:6px 12px;border-radius:999px;line-height:1.2}
 .navlink:hover{color:var(--color-text);background:var(--color-surface-soft)}
 .navlink.is-active{color:var(--color-text);background:var(--color-surface-soft);font-weight:600}
-.fui-btn{font:inherit;font-size:.875rem;padding:6px 12px;border:1px solid var(--color-border);border-radius:var(--radii-md,8px);background:var(--color-surface);color:var(--color-text);cursor:pointer}
-.fui-btn:hover{border-color:color-mix(in srgb,var(--color-primary) 45%,var(--color-border))}
+.demo-btn{font:inherit;font-size:.875rem;padding:6px 12px;border:1px solid var(--color-border);border-radius:var(--radii-md,8px);background:var(--color-surface);color:var(--color-text);cursor:pointer}
+.demo-btn:hover{border-color:color-mix(in srgb,var(--color-primary) 45%,var(--color-border))}
 .hero{margin:clamp(28px,6vw,48px) 0 clamp(20px,4vw,28px)}
 .hero h2{font-size:clamp(28px,5vw,44px);line-height:1.1;letter-spacing:-.02em;margin:0 0 16px;font-weight:700}
 .lead{font-size:clamp(15px,2vw,17px);line-height:1.6;color:var(--color-text-muted);max-width:62ch;margin:0 0 20px}
@@ -217,7 +217,7 @@ footer a{color:var(--color-text-muted)}
   <nav aria-label="Demo pages">
     <a class="navlink" href="/">Gallery</a>
     <a class="navlink is-active" href="/map" aria-current="page">Trusted</a>
-    <button type="button" class="fui-btn" id="fui-scheme-toggle" aria-label="Toggle color scheme">◐ Theme</button>
+    <button type="button" class="demo-btn" id="demo-scheme-toggle" aria-label="Toggle color scheme">◐ Theme</button>
   </nav>
 </header>
 
@@ -306,7 +306,7 @@ footer a{color:var(--color-text-muted)}
 (function () {
   var SAVE_URL = '{{SAVE_URL}}';
   var html = document.documentElement;
-  var themeBtn = document.getElementById('fui-scheme-toggle');
+  var themeBtn = document.getElementById('demo-scheme-toggle');
   var styleSel = document.getElementById('style');
   var readonlyBtn = document.getElementById('readonly');
   var pinCount = document.getElementById('pin-count');
@@ -315,7 +315,7 @@ footer a{color:var(--color-text-muted)}
 
   function ctrl() { return window.__gofastrGeomap; }
   // The runtime fires 'gofastr:geomap-ready' on window after it mounts every
-  // [data-fui-geomap]. If the script already ran (readyState !== loading), the
+  // [data-geomap]. If the script already ran (readyState !== loading), the
   // controller exists and we proceed immediately.
   function whenReady(fn) {
     if (ctrl()) { fn(); return; }

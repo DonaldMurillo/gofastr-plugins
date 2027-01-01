@@ -566,7 +566,7 @@ type MountConfig struct {
 	// Field is the hidden-input name the adapter mirrors the current doc
 	// into on docChanged, so a normal form POST round-trips it. Defaults to
 	// "imageedit_doc". The name is published on the marker as
-	// data-fui-plugin-field, which is how the adapter finds it — the input
+	// data-imageedit-field, which is how the adapter finds it — the input
 	// itself is rendered after the marker, not inside it.
 	Field string
 	// MinHeight is the initial iframe height before the editor sizes itself.
@@ -598,7 +598,7 @@ func Mount(cfg MountConfig) render.HTML {
 		// the doc into the field THIS mount named, not a hard-coded one — a
 		// custom Field must not silently lose its view state on submit.
 		Attributes: []pluginhost.Attribute{
-			{Name: "data-fui-plugin-field", Value: cfg.Field},
+			{Name: "data-imageedit-field", Value: cfg.Field},
 		},
 		Fields: []pluginhost.Field{
 			{Name: cfg.Field},

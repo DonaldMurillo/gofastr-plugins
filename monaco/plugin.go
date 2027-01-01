@@ -323,7 +323,7 @@ type MountConfig struct {
 
 // Mount renders the mount marker div plus the two hidden inputs the host
 // adapter syncs on docChanged (code + language). It wraps the platform
-// pluginhost.MountMarker and adds the monaco-specific data-fui-plugin-for
+// pluginhost.MountMarker and adds the monaco-specific data-monaco-for
 // attribute naming the code + language hidden fields. Drop it into a form. All
 // interpolated values are HTML-escaped via render.Escape inside MountMarker.
 func Mount(cfg MountConfig) render.HTML {
@@ -345,7 +345,7 @@ func Mount(cfg MountConfig) render.HTML {
 		MinHeight: cfg.MinHeight,
 		Doc:       cfg.Doc,
 		Attributes: []pluginhost.Attribute{
-			{Name: "data-fui-plugin-for", Value: cfg.CodeField + "," + cfg.LanguageField},
+			{Name: "data-monaco-for", Value: cfg.CodeField + "," + cfg.LanguageField},
 		},
 		Fields: []pluginhost.Field{
 			{Name: cfg.CodeField},

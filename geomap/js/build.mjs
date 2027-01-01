@@ -3,7 +3,7 @@
 //
 // Emits TWO committed artifacts into ../assets/ (the Go plugin go:embed's them):
 //   - map.js   — single self-contained IIFE (esbuild --bundle --format=iife --minify)
-//                that scans the host page for [data-fui-geomap] mount elements
+//                that scans the host page for [data-geomap] mount elements
 //                and renders a MapLibre map into each. MapLibre's own CSS is
 //                imported by the bundle and injected as a <style> at load by the
 //                cssInjectPlugin below (controls/canvas need it to render).

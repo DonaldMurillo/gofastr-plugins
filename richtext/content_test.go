@@ -296,7 +296,7 @@ func TestFieldDrawsTheEditorAndTheArticle(t *testing.T) {
 	if init.Type != "richtext-content" || init.Label != "Article" || len(init.Doc.Content) != 1 || len(init.Catalog.Blocks) != len(shopSet().Catalog().Blocks) {
 		t.Errorf("the editor is sent %+v", init)
 	}
-	for _, want := range []string{`for="f-body"`, `id="f-body"`, "Write it here", `data-fui-plugin-for="body"`, `<p>Say &#34;hi&#34; &lt;now&gt;</p>`} {
+	for _, want := range []string{`for="f-body"`, `id="f-body"`, "Write it here", `data-richtext-for="body"`, `<p>Say &#34;hi&#34; &lt;now&gt;</p>`} {
 		if !strings.Contains(page, want) && !strings.Contains(strings.ReplaceAll(page, "&quot;", "&#34;"), want) {
 			t.Errorf("no %s in %s", want, page)
 		}

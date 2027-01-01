@@ -128,7 +128,7 @@ test.describe("trusted in-page mount (mode-specific)", () => {
     await editor(page).click();
     await page.keyboard.type("theme me");
     const before = await bgOf();
-    await page.locator("#fui-scheme-toggle").click();
+    await page.locator("#demo-scheme-toggle").click();
     await expect
       .poll(bgOf, { message: "editor background should follow the page theme instantly" })
       .not.toBe(before);

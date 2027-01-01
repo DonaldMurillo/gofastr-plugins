@@ -80,7 +80,7 @@ async function applyScheme(page: Page, scheme: "light" | "dark"): Promise<void> 
   // nothing, which is worse than capturing that page in one scheme. Fall
   // back to setting the attribute directly; if even that does not take, the
   // shot is still taken and the reader sees what is there.
-  const toggle = page.locator("#fui-scheme-toggle");
+  const toggle = page.locator("#demo-scheme-toggle");
   if (await toggle.count()) {
     await toggle
       .first()

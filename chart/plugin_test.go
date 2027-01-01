@@ -122,12 +122,12 @@ func TestDemoPageContainsSSRAndMount(t *testing.T) {
 	}
 	for _, want := range []string{
 		"--color-",                  // bridged theme tokens
-		`data-fui-chart-ssr`,        // the SSR wrapper
+		`data-chart-ssr`,            // the SSR wrapper
 		`class="gofastr-chart-svg"`, // server-rendered SVG
 		`data-axis="x"`,             // SSR agreement hooks
 		`data-axis="y"`,
 		`data-fui-plugin="chart"`,                    // generic mount marker
-		`data-fui-plugin-for="chart_spec"`,           // hidden-field wiring
+		`data-chart-for="chart_spec"`,                // hidden-field wiring
 		`name="chart_spec"`,                          // the hidden input itself
 		`<script src="` + pluginhost.BrokerScriptURL, // generic broker first
 		`<script src="` + AdapterScriptURL,           // chart adapter second
@@ -139,7 +139,7 @@ func TestDemoPageContainsSSRAndMount(t *testing.T) {
 	}
 	// The SSR wrapper must precede the mount marker — the adapter hides
 	// marker.previousElementSibling when the frame is ready.
-	if i, j := strings.Index(page, `data-fui-chart-ssr`), strings.Index(page, `data-fui-plugin="chart"`); i > j {
+	if i, j := strings.Index(page, `data-chart-ssr`), strings.Index(page, `data-fui-plugin="chart"`); i > j {
 		t.Errorf("SSR wrapper at %d must precede mount marker at %d", i, j)
 	}
 }
@@ -163,7 +163,7 @@ func TestMountSSREscapesHostileSpec(t *testing.T) {
 			t.Errorf("expected escaped entity %s in Mount output", want)
 		}
 	}
-	if !strings.Contains(out, `data-fui-chart-ssr`) || !strings.Contains(out, `data-fui-plugin="chart"`) {
+	if !strings.Contains(out, `data-chart-ssr`) || !strings.Contains(out, `data-fui-plugin="chart"`) {
 		t.Error("Mount output missing wrapper or marker")
 	}
 }

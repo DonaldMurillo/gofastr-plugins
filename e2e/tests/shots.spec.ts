@@ -100,7 +100,7 @@ test.describe("dogfood shots", () => {
       await page.goto(path);
       await ready();
       if (scheme === "dark") {
-        const toggle = page.locator("#fui-scheme-toggle");
+        const toggle = page.locator("#demo-scheme-toggle");
         if (await toggle.count()) await toggle.click();
         else await page.evaluate(() => document.documentElement.setAttribute("data-color-scheme", "dark"));
         await page.waitForTimeout(600); // token re-bridge (framed) settles
