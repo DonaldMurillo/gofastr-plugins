@@ -40,8 +40,8 @@ done
 
 owner="${REPO%%/*}"
 name="${REPO##*/}"
-pr_meta=$(gh api "repos/$REPO/pulls/$PR" --jq '[.head.sha // "", .user.login // ""] | @tsv' 2>/dev/null || true)
-IFS=$'	' read -r head_sha pr_author <<<"$pr_meta"
+pr_meta=$(gh api "repos/$REPO/pulls/$PR" --jq '(.head.sha // "") + "|" + (.user.login // "")' 2>/dev/null || true)
+IFS='|' read -r head_sha pr_author <<<"$pr_meta"
 head_short="${head_sha:0:7}"
 if [ "$GATE" = "1" ] && [ -z "$head_sha" ]; then
   echo "GATE: could not determine pull request head SHA; refusing to pass blind." >&2
