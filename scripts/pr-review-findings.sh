@@ -40,7 +40,12 @@ done
 
 owner="${REPO%%/*}"
 name="${REPO##*/}"
-head_sha=$(gh api "repos/$REPO/pulls/$PR" --jq .head.sha)
+head_sha=$(gh api "repos/$REPO/pulls/$PR" --jq '.head.sha // ""' 2>/dev/null || true)
+head_short="${head_sha:0:7}"
+if [ "$GATE" = "1" ] && [ -z "$head_sha" ]; then
+  echo "GATE: could not determine pull request head SHA; refusing to pass blind." >&2
+  exit 1
+fi
 
 echo "== line comments (pulls/$PR/comments) =="
 line_comments_json=$(gh api --paginate "repos/$REPO/pulls/$PR/comments" | jq -s 'add // []')
@@ -95,37 +100,40 @@ cr_reviewers=$(jq -r '
 cr_count=$(printf '%s\n' "$cr_reviewers" | grep -c '^  ! ' || true)
 
 # Check GoFastr Agent Review bot summary comment for body-dumped "### Must be fixed" on current head.
-body_mustfix=$(jq -r --arg sha "$head_sha" '
+body_mustfix=$(jq -r --arg sha "$head_sha" --arg short "$head_short" '
   map(select(.user.type == "Bot" and ((.body // "") | startswith("<!-- gofastr-agent-review summary -->"))))
   | last // empty
+  | select($short != "" and (((.body // "") | contains($sha)) or ((.body // "") | contains($short))))
   | select((.body // "") | contains("### Must be fixed"))
-  | select(($sha != "" and ((.body // "") | contains($sha))) or ((.body // "") | contains("Changes requested")))
   | "  ! GoFastr Agent Review summary lists unaddressed \"### Must be fixed\" items"' <<<"$issue_comments_json")
 body_mustfix_count=$(printf '%s\n' "$body_mustfix" | grep -c '^  ! ' || true)
 
-# Detect zero substantive review coverage when bots only posted quota/rate-limit/skip notices.
+# Detect zero substantive review coverage on the current head when bots only posted quota/rate-limit/skip notices.
 skip_re="usage limits? reached|reached your [^.\\n]*usage limits?|review limit reached|review (was )?skipped|skipped review|(you have |you've )(exceeded|hit|reached) (the |your )?(review |api )?rate limit|exceeds? (the |your )?file limit|not enough credits"
-substantive_pr_reviews=$(jq -r --arg skip "$skip_re" '
+substantive_pr_reviews=$(jq -r --arg skip "$skip_re" --arg sha "$head_sha" '
   map(select(
-    .state == "APPROVED" or .state == "CHANGES_REQUESTED" or
-    (((.body // "") | length > 0) and (.user.type != "Bot" or ((.body // "") | test($skip; "i") | not)))
+    ($sha != "" and (.commit_id // "") == $sha) and (
+      .state == "APPROVED" or .state == "CHANGES_REQUESTED" or
+      (((.body // "") | length > 0) and (.user.type != "Bot" or ((.body // "") | test($skip; "i") | not)))
+    )
   )) | length' <<<"$reviews_json")
-substantive_line_comments=$(jq -r '
-  map(select((.body // "") | length > 0)) | length' <<<"$line_comments_json")
-substantive_bot_summaries=$(jq -r --arg skip "$skip_re" '
+substantive_line_comments=$(jq -r --arg sha "$head_sha" '
   map(select(
-    .user.type == "Bot" and (
+    ($sha != "" and (.commit_id // "") == $sha) and ((.body // "") | length > 0)
+  )) | length' <<<"$line_comments_json")
+substantive_bot_summaries=$(jq -r --arg skip "$skip_re" --arg sha "$head_sha" --arg short "$head_short" '
+  map(select(
+    .user.type == "Bot" and $short != "" and (((.body // "") | contains($sha)) or ((.body // "") | contains($short))) and
+    ((.body // "") | test($skip; "i") | not) and (
       (((.body // "") | startswith("<!-- gofastr-agent-review summary -->")) and
        ((.body // "") | test("### Risk:|### Summary|<sub>Review "))) or
-      (((.body // "") | test("<!-- codex-pull-request-review-summary -->|<!-- This is an auto-generated comment: summarize by coderabbit")) and
-       ((.body // "") | test($skip; "i") | not))
+      ((.body // "") | test("<!-- codex-pull-request-review-summary -->|<!-- This is an auto-generated comment: summarize by coderabbit"))
     )
   )) | length' <<<"$issue_comments_json")
 substantive_reviews=$((substantive_pr_reviews + substantive_line_comments + substantive_bot_summaries))
 skipped_issue_notices=$(jq -r --arg skip "$skip_re" '
   map(select(
     .user.type == "Bot" and
-    (((.body // "") | startswith("<!-- gofastr-agent-review summary -->")) | not) and
     ((.body // "") | test($skip; "i"))
   )) | length' <<<"$issue_comments_json")
 skipped_review_notices=$(jq -r --arg skip "$skip_re" '
