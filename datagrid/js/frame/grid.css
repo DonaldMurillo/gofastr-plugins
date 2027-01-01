@@ -5,7 +5,7 @@
  * after it (protocol-v1.md §7). AG Grid's own chrome is themed through the
  * Theming API (src/theme.ts), not through this file.
  *
- * The toolbar controls mirror the host's house classes (fui-btn & friends)
+ * The toolbar controls mirror the host's house classes (demo-btn & friends)
  * rebuilt from tokens: the class names themselves cannot cross the iframe
  * boundary, but their shape can. A browser-default control inside the frame
  * would read as a different product.
@@ -85,7 +85,7 @@ body {
   white-space: nowrap;
 }
 
-/* House button shape for Export CSV (token-rebuilt .fui-btn). */
+/* House button shape for Export CSV (token-rebuilt .demo-btn). */
 .dg-export {
   font: inherit;
   font-size: 0.875em;

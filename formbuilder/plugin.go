@@ -295,7 +295,7 @@ func Mount(cfg MountConfig) render.HTML {
 		DocID:      cfg.DocID,
 		MinHeight:  cfg.MinHeight,
 		Doc:        cfg.Doc,
-		Attributes: []pluginhost.Attribute{{Name: "data-fui-plugin-field", Value: field}},
+		Attributes: []pluginhost.Attribute{{Name: "data-formbuilder-field", Value: field}},
 		Fields:     []pluginhost.Field{{Name: field}},
 	})
 }

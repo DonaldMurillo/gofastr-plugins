@@ -5,7 +5,7 @@ import (
 )
 
 // Embedded built runtime + overlay stylesheet. map.js is produced by `npm run
-// build` under js/ (esbuild IIFE that scans for [data-fui-geomap] mount elements
+// build` under js/ (esbuild IIFE that scans for [data-geomap] mount elements
 // and renders a MapLibre map into each, bundling maplibre-gl + injecting its
 // CSS); map.css is the token-only overlay stylesheet copied verbatim from
 // js/src/map.css. Both are NON-framed host-page assets (trusted plugin — no

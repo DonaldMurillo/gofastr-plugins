@@ -20,7 +20,7 @@ const demoBoardHeight = "560px"
 // and this demo matches them; the toggle can force light. Same cookie and
 // default as richtext/datagrid's demos, so the pages open in the same scheme.
 func schemeFromCookie(r *http.Request) string {
-	if c, err := r.Cookie("fui-color-scheme"); err == nil && c.Value == "light" {
+	if c, err := r.Cookie("demo-color-scheme"); err == nil && c.Value == "light" {
 		return "light"
 	}
 	return "dark"
@@ -97,7 +97,7 @@ const demoPage = `<!doctype html>
   <nav aria-label="Demo pages">
     <a class="navlink" href="/">Gallery</a>
     <a class="navlink is-active" href="/whiteboard" aria-current="page">Sandboxed</a>
-    <button type="button" class="fui-btn" id="fui-scheme-toggle" aria-label="Toggle color scheme">◐ Theme</button>
+    <button type="button" class="demo-btn" id="demo-scheme-toggle" aria-label="Toggle color scheme">◐ Theme</button>
   </nav>
 </header>
 <main>
@@ -133,8 +133,8 @@ const demoPage = `<!doctype html>
       <span class="hint">Other windows' cursors appear live</span>
     </p>
     <p class="save-row">
-      <button type="button" class="fui-btn" id="wb-open-peer">Open second window</button>
-      <button type="button" class="fui-btn fui-btn-primary" id="wb-drop">Drop connection</button>
+      <button type="button" class="demo-btn" id="wb-open-peer">Open second window</button>
+      <button type="button" class="demo-btn demo-btn-primary" id="wb-drop">Drop connection</button>
       <span class="save-status" id="wb-room-status" role="status" aria-live="polite">connecting…</span>
     </p>
   </div>
@@ -240,10 +240,10 @@ main { width: 100%; max-width: var(--demo-measure); margin: 0 auto; padding: cla
 .hints { display: flex; flex-wrap: wrap; gap: var(--spacing-lg, 16px); color: var(--color-text-muted, #52525B); font-size: var(--text-xs, .75rem); }
 .hint { display: inline-flex; align-items: center; gap: 5px; }
 kbd { font-family: var(--font-mono, monospace); font-size: var(--text-xs, .75rem); border: 1px solid var(--color-border, #E4E4E7); border-bottom-width: 2px; border-radius: var(--radii-sm, 4px); padding: 1px 6px; background: var(--color-surface, #fff); color: var(--color-text, #18181B); }
-.fui-btn { font: inherit; font-size: var(--text-sm, .875rem); font-weight: 500; padding: 8px 16px; border: 1px solid var(--color-border, #E4E4E7); border-radius: var(--radii-md, 8px); background: var(--color-surface, #fff); color: var(--color-text, #18181B); cursor: pointer; line-height: 1.2; transition: background 150ms ease, border-color 150ms ease; }
-.fui-btn:hover { background: var(--color-surface-soft, #F4F4F5); border-color: var(--color-border-strong, #A1A1AA); }
-.fui-btn-primary { background: var(--color-primary, #e0a040); color: var(--color-primary-fg, #fff); border-color: transparent; font-weight: 600; }
-.fui-btn-primary:hover { filter: brightness(1.08); background: var(--color-primary, #e0a040); border-color: transparent; }
+.demo-btn { font: inherit; font-size: var(--text-sm, .875rem); font-weight: 500; padding: 8px 16px; border: 1px solid var(--color-border, #E4E4E7); border-radius: var(--radii-md, 8px); background: var(--color-surface, #fff); color: var(--color-text, #18181B); cursor: pointer; line-height: 1.2; transition: background 150ms ease, border-color 150ms ease; }
+.demo-btn:hover { background: var(--color-surface-soft, #F4F4F5); border-color: var(--color-border-strong, #A1A1AA); }
+.demo-btn-primary { background: var(--color-primary, #e0a040); color: var(--color-primary-fg, #fff); border-color: transparent; font-weight: 600; }
+.demo-btn-primary:hover { filter: brightness(1.08); background: var(--color-primary, #e0a040); border-color: transparent; }
 .save-row { display: flex; align-items: center; gap: var(--spacing-lg, 16px); flex-wrap: wrap; }
 .save-status { font-size: var(--text-sm, .875rem); color: var(--color-text-muted, #52525B); }
 .save-status.is-off { color: var(--color-warning, #854D0E); font-weight: 600; }
@@ -277,12 +277,12 @@ footer a { color: var(--color-text-muted, #52525B); }
 // post-Sprintf because it contains literal "%".
 const demoReadoutJS = `(function () {
   var html = document.documentElement;
-  var btn = document.getElementById('fui-scheme-toggle');
+  var btn = document.getElementById('demo-scheme-toggle');
   if (btn) {
     btn.addEventListener('click', function () {
       var next = html.dataset.colorScheme === 'dark' ? 'light' : 'dark';
       html.dataset.colorScheme = next;
-      document.cookie = 'fui-color-scheme=' + next + '; path=/; max-age=31536000; samesite=lax';
+      document.cookie = 'demo-color-scheme=' + next + '; path=/; max-age=31536000; samesite=lax';
     });
   }
 
@@ -296,12 +296,12 @@ const demoReadoutJS = `(function () {
     if (!st) return;
     if (st.connected) {
       dropBtn.textContent = 'Drop connection';
-      dropBtn.classList.add('fui-btn-primary');
+      dropBtn.classList.add('demo-btn-primary');
       statusEl.textContent = 'room: ' + (st.pid || '?') + ' · ' + st.participants + ' online';
       statusEl.className = 'save-status';
     } else {
       dropBtn.textContent = 'Reconnect';
-      dropBtn.classList.remove('fui-btn-primary');
+      dropBtn.classList.remove('demo-btn-primary');
       statusEl.textContent = 'offline — keep drawing; reconnect merges';
       statusEl.className = 'save-status is-off';
     }

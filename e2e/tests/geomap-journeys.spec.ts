@@ -26,10 +26,10 @@ const SAVE = "/__gofastr/plugin/map/save";
 
 const container = (page: Page) => page.locator(".maplibregl-map");
 const canvas = (page: Page) => page.locator("canvas.maplibregl-canvas");
-// Pins carry .fui-pin. Cluster bubbles are maplibregl.Markers too, so
+// Pins carry .geomap-pin. Cluster bubbles are maplibregl.Markers too, so
 // `.maplibregl-marker` alone cannot tell a pin from a bubble — never use it here.
-const marker = (page: Page) => page.locator(".fui-pin");
-const cluster = (page: Page) => page.locator(".fui-cluster");
+const marker = (page: Page) => page.locator(".geomap-pin");
+const cluster = (page: Page) => page.locator(".geomap-cluster");
 
 /** The canonical doc the controller mirrors into the hidden field. */
 async function doc(page: Page): Promise<MapDoc> {
@@ -217,7 +217,7 @@ test("renaming a pin in its popup persists across reload", async ({ page }) => {
 
   // Clicking a pin opens its popup. The popup owns a label input, not text.
   await marker(page).first().click();
-  const label = page.locator(".fui-pin-label");
+  const label = page.locator(".geomap-pin-label");
   await expect(label).toBeVisible({ timeout: 5_000 });
   await expect(label).toHaveValue("Pin"); // the click-to-add default
 
@@ -236,7 +236,7 @@ test("renaming a pin in its popup persists across reload", async ({ page }) => {
   await expect.poll(async () => (await doc(page)).markers[0]?.label, { timeout: 8_000 })
     .toBe("Coffee stop");
   await marker(page).first().click();
-  await expect(page.locator(".fui-pin-label")).toHaveValue("Coffee stop");
+  await expect(page.locator(".geomap-pin-label")).toHaveValue("Coffee stop");
 });
 
 test("deleting one pin leaves the others and persists", async ({ page }) => {
@@ -251,7 +251,7 @@ test("deleting one pin leaves the others and persists", async ({ page }) => {
   const names = ["alpha", "bravo", "charlie"];
   for (let i = 0; i < 3; i++) {
     await marker(page).nth(i).click();
-    await page.locator(".fui-pin-label").fill(names[i]);
+    await page.locator(".geomap-pin-label").fill(names[i]);
     await page.keyboard.press("Escape"); // close the popup without touching the map
   }
   await expect.poll(async () => (await doc(page)).markers.map((m) => m.label), { timeout: 5_000 })
@@ -259,7 +259,7 @@ test("deleting one pin leaves the others and persists", async ({ page }) => {
 
   // Delete the middle one from its own popup.
   await marker(page).nth(1).click();
-  const del = page.locator(".fui-pin-delete");
+  const del = page.locator(".geomap-pin-delete");
   await expect(del).toBeVisible();
   await del.click();
 
@@ -283,12 +283,12 @@ test("read-only gates the popup editor, not just click-to-add", async ({ page })
   await expect(page.locator("#readonly")).toHaveClass(/active/);
 
   await marker(page).first().click();
-  const label = page.locator(".fui-pin-label");
+  const label = page.locator(".geomap-pin-label");
   await expect(label).toBeVisible({ timeout: 5_000 });
   // Read-only must reach the OPEN editor too — a read-only map whose popup still
   // renames and deletes pins is read-only in name only.
   await expect(label).toHaveAttribute("readonly", /.*/);
-  await expect(page.locator(".fui-pin-delete")).toBeHidden();
+  await expect(page.locator(".geomap-pin-delete")).toBeHidden();
 });
 
 // ---------------------------------------------------------------------------
@@ -346,7 +346,7 @@ test("the style switcher swaps the base style and keeps the pins", async ({ page
   await clickMap(page);
   await expect(marker(page)).toHaveCount(1);
 
-  const dark = page.locator('.fui-style-opt[data-style="dark"]');
+  const dark = page.locator('.geomap-style-opt[data-style="dark"]');
   await expect(dark).toBeVisible();
   await dark.click();
   await expect(dark).toHaveClass(/active/);
@@ -362,17 +362,17 @@ test("the toolbar style select drives the same switcher control", async ({ page 
   // Two routes to one piece of state: the host page's <select> and the in-map
   // control must not disagree about which style is active.
   await page.locator("#style").selectOption("positron");
-  await expect(page.locator('.fui-style-opt[data-style="positron"]')).toHaveClass(/active/, {
+  await expect(page.locator('.geomap-style-opt[data-style="positron"]')).toHaveClass(/active/, {
     timeout: 10_000,
   });
-  await expect(page.locator('.fui-style-opt[data-style="dark"]')).not.toHaveClass(/active/);
+  await expect(page.locator('.geomap-style-opt[data-style="dark"]')).not.toHaveClass(/active/);
 });
 
 test("toggling the host theme keeps the map mounted", async ({ page }) => {
   await clickMap(page);
   await expect(marker(page)).toHaveCount(1);
 
-  await page.locator("#fui-scheme-toggle").click();
+  await page.locator("#demo-scheme-toggle").click();
   await expect(page.locator("html")).toHaveAttribute("data-color-scheme", "dark");
 
   // The demo ships an explicit style, so a scheme flip must NOT swap the base
@@ -426,13 +426,13 @@ test("geolocate and scale controls are mounted", async ({ page }) => {
 // ---------------------------------------------------------------------------
 
 test("searching a place flies the map to it", async ({ page }) => {
-  const input = page.locator(".fui-search-input");
+  const input = page.locator(".geomap-search-input");
   await expect(input).toBeVisible();
 
   await input.fill("tokyo");
-  await page.locator(".fui-search-btn").click();
+  await page.locator(".geomap-search-btn").click();
 
-  const hit = page.locator(".fui-search-result").first();
+  const hit = page.locator(".geomap-search-result").first();
   await expect(hit).toBeVisible({ timeout: 10_000 });
   await expect(hit).toContainText(/tokyo/i);
 
@@ -447,10 +447,10 @@ test("searching a place flies the map to it", async ({ page }) => {
 });
 
 test("a search with no matches says so instead of failing silently", async ({ page }) => {
-  await page.locator(".fui-search-input").fill("atlantis");
-  await page.locator(".fui-search-btn").click();
-  await expect(page.locator(".fui-search-status")).toContainText(/no results/i, { timeout: 10_000 });
-  await expect(page.locator(".fui-search-result")).toHaveCount(0);
+  await page.locator(".geomap-search-input").fill("atlantis");
+  await page.locator(".geomap-search-btn").click();
+  await expect(page.locator(".geomap-search-status")).toContainText(/no results/i, { timeout: 10_000 });
+  await expect(page.locator(".geomap-search-result")).toHaveCount(0);
 });
 
 // ---------------------------------------------------------------------------

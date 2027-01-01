@@ -139,7 +139,7 @@ test("a schema the server never receives is refused out loud, not silently lost"
   const status = frame.locator("#fb-status");
   await expect(status).not.toHaveText(/Loading/i, { timeout: 25_000 });
 
-  await frame.locator('[data-fui-fb-add="text"]').click();
+  await frame.locator('[data-fb-add="text"]').click();
 
   // Assert the save was ATTEMPTED before judging the outcome: a journey that
   // never fires the request passes every assertion below by doing nothing,
@@ -180,11 +180,11 @@ test("a field designed in the frame is validated by Go and survives a reload", a
   await ready(page);
 
   // Add a number field through the frame UI.
-  await fl(page).locator('[data-fui-fb-add="number"]').click();
+  await fl(page).locator('[data-fb-add="number"]').click();
   await expect(fl(page).locator(".fb-item")).toHaveCount(6);
 
   // Give it a name and a range rule through the property panel.
-  await fl(page).locator('[data-fui-fb-prop="name"]').fill("headcount");
+  await fl(page).locator('[data-fb-prop="name"]').fill("headcount");
   await fl(page).locator('.fb-prop-pair input[type="number"]').first().fill("1");
   await fl(page).locator('.fb-prop-pair input[type="number"]').nth(1).fill("50");
 
@@ -216,9 +216,9 @@ test("a duplicate name designed in the frame is refused by Go, live on the page"
   await ready(page);
 
   // Add a text field and collide its name with full_name.
-  await fl(page).locator('[data-fui-fb-add="text"]').click();
+  await fl(page).locator('[data-fb-add="text"]').click();
   await expect(fl(page).locator(".fb-item")).toHaveCount(6);
-  await fl(page).locator('[data-fui-fb-prop="name"]').fill("full_name");
+  await fl(page).locator('[data-fb-prop="name"]').fill("full_name");
 
   // The frame does not block the edit — the SERVER refuses the save, and the
   // refusal code is mirrored back onto the iframe element and the proof strip.

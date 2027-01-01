@@ -97,14 +97,14 @@ Render `Plugin.Mount(MountConfig{...})` where you want the map. It emits a plain
 host-page element (NOT the sandboxed-iframe broker marker):
 
 ```html
-<div data-fui-geomap data-doc-id="demo" data-doc-field="map_doc"
+<div data-geomap data-doc-id="demo" data-doc-field="map_doc"
      data-save-url="/__gofastr/plugin/map/save" data-min-height="360px"
      data-config="{...MapConfig JSON...}" data-doc="{...saved doc...}"
      style="min-height:360px"></div>
 <input type="hidden" name="map_doc">
 ```
 
-`map.js` scans for `[data-fui-geomap]` on `DOMContentLoaded` and constructs a
+`map.js` scans for `[data-geomap]` on `DOMContentLoaded` and constructs a
 MapLibre map into each. `data-config` carries the instance's `MapConfig` (set via
 the `With*` options); `data-doc` carries an optional saved doc that OVERRIDES
 config center/zoom/markers on reload. The hidden input named by `data-doc-field`
@@ -242,7 +242,7 @@ Clusters are computed by a `cluster: true` GeoJSON source but **rendered as DOM
 markers**, not circle/symbol layers. That is deliberate: individual pins must
 stay draggable, editable DOM markers, and DOM bubbles need no style glyphs, theme
 from the same `--color-*` tokens, and are assertable from the host page. Cluster
-bubbles carry `.fui-cluster`; pins carry `.fui-pin`. (Both are
+bubbles carry `.geomap-cluster`; pins carry `.geomap-pin`. (Both are
 `maplibregl.Marker`s, so `.maplibregl-marker` alone cannot tell them apart.)
 
 Two constraints worth knowing before changing this code:

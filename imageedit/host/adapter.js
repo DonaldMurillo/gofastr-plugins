@@ -253,11 +253,11 @@
   }
 
   // The hidden-input name is per-mount (MountConfig.Field, published on the
-  // marker as data-fui-plugin-field by the Go Mount helper) — a hard-coded
+  // marker as data-imageedit-field by the Go Mount helper) — a hard-coded
   // name here would silently drop the view state of any mount that named
   // its own field.
   function docFieldFromMarker(marker) {
-    var name = marker && marker.getAttribute ? marker.getAttribute("data-fui-plugin-field") : "";
+    var name = marker && marker.getAttribute ? marker.getAttribute("data-imageedit-field") : "";
     name = (name || "").trim();
     return name || "imageedit_doc";
   }

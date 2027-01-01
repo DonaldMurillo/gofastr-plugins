@@ -243,7 +243,7 @@ function textInput(value: string, placeholder: string, onInput: (v: string) => v
   input.className = "fb-input";
   input.value = value;
   input.placeholder = placeholder;
-  input.setAttribute("data-fui-fb-prop", prop);
+  input.setAttribute("data-fb-prop", prop);
   input.addEventListener("input", () => onInput(input.value));
   return input;
 }
@@ -647,7 +647,7 @@ function boot(): void {
       b.className = "fb-add-btn";
       b.type = "button";
       b.textContent = "+ " + meta(type).label;
-      b.setAttribute("data-fui-fb-add", type);
+      b.setAttribute("data-fb-add", type);
       b.addEventListener("click", () => addField(type));
       palette.appendChild(b);
     }

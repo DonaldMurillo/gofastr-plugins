@@ -400,7 +400,7 @@ func testThemeSync(t *testing.T, ctx context.Context) {
 
 	// Flip to dark and confirm both host and frame values change together.
 	if err := chromedp.Do(ctx,
-		chromedp.Click(chromedp.ID("fui-scheme-toggle")),
+		chromedp.Click(chromedp.ID("demo-scheme-toggle")),
 		chromedp.Sleep(400*time.Millisecond),
 	); err != nil {
 		t.Logf("T6: toggle click failed: %v (skipping dark assertion)", err)

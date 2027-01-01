@@ -297,7 +297,7 @@ async function waitForBridgedTheme(page: Page): Promise<void> {
 async function setScheme(page: Page, scheme: "light" | "dark"): Promise<string | undefined> {
   const current = await page.evaluate(() => document.documentElement.dataset.colorScheme);
   if (current !== scheme) {
-    const toggle = page.locator("#fui-scheme-toggle");
+    const toggle = page.locator("#demo-scheme-toggle");
     if (await toggle.count()) {
       await toggle.first().click({ timeout: 5_000 });
     } else {

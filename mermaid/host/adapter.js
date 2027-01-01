@@ -57,10 +57,10 @@
     return String(s).replace(/["\\\]]/g, "\\$&");
   }
 
-  // data-fui-plugin-for lists the single hidden field that holds the diagram
+  // data-mermaid-for lists the single hidden field that holds the diagram
   // source (mermaid has no markdown sibling — the canonical doc IS the source).
   function sourceField(marker) {
-    var raw = (marker.getAttribute("data-fui-plugin-for") || "").split(",");
+    var raw = (marker.getAttribute("data-mermaid-for") || "").split(",");
     var name = (raw[0] || "").trim();
     return name || "diagram_source";
   }

@@ -203,7 +203,7 @@ func TestMountPublishesFieldName(t *testing.T) {
 	custom := Mount(MountConfig{DocID: "team", Field: "team_view", Doc: `{"view":{"date":"2026-03-08","mode":"week"}}`})
 	html := string(custom)
 	for _, want := range []string{
-		`data-fui-plugin-field="team_view"`,
+		`data-calendar-field="team_view"`,
 		`name="team_view"`,
 	} {
 		if !strings.Contains(html, want) {
@@ -211,8 +211,8 @@ func TestMountPublishesFieldName(t *testing.T) {
 		}
 	}
 	def := Mount(MountConfig{DocID: "team"})
-	if !strings.Contains(string(def), `data-fui-plugin-field="calendar_doc"`) {
-		t.Errorf("Mount(default) missing data-fui-plugin-field=\"calendar_doc\":\n%s", def)
+	if !strings.Contains(string(def), `data-calendar-field="calendar_doc"`) {
+		t.Errorf("Mount(default) missing data-calendar-field=\"calendar_doc\":\n%s", def)
 	}
 }
 

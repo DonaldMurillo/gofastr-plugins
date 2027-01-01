@@ -78,7 +78,7 @@ blocked, expired is a design failure; those are pills with color. A number that
 is the point of the plugin belongs in display type, not 11px grey beside a
 filter box. Money and quantities are right-aligned and tabular.
 
-**Controls use the house classes.** `fui-btn`, `fui-btn-primary`, `badge`,
+**Controls use the house classes.** `demo-btn`, `demo-btn-primary`, `badge`,
 `chip`, `kbd`. A browser-default `<input>` or `<button>` on a demo page is a
 bug.
 

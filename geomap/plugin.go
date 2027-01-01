@@ -423,7 +423,7 @@ func (p *Plugin) memSave(_ context.Context, req SaveRequest) error {
 
 // UIHostOption returns the [uihost.Option] that injects the map runtime into
 // every UIHost-rendered page. Apps using a UIHost pass this to uihost.New; the
-// runtime then scans for [data-fui-geomap] mount elements and renders a MapLibre
+// runtime then scans for [data-geomap] mount elements and renders a MapLibre
 // map into each, injecting MapLibre's own CSS. The overlay map.css is NOT
 // injected here — a host wanting the demo-style overlay links MapCSSURL itself
 // (see docs/geomap.md).
@@ -445,7 +445,7 @@ type MountConfig struct {
 // Mount renders a plain host-page mount element plus the hidden input map.js
 // mirrors the canonical doc JSON into. It does NOT use the platform
 // pluginhost.MountMarker (that builds the sandboxed-iframe broker marker) — this
-// is a trusted host-page mount, so a plain <div data-fui-geomap ...> is enough;
+// is a trusted host-page mount, so a plain <div data-geomap ...> is enough;
 // map.js finds it on DOMContentLoaded and constructs the MapLibre map. Drop it
 // into any form. All interpolated values are HTML-escaped via [render.Escape].
 //
@@ -469,7 +469,7 @@ func (p *Plugin) Mount(cfg MountConfig) render.HTML {
 		panic("geomap: marshal mount config: " + err.Error())
 	}
 	var b strings.Builder
-	b.WriteString(`<div data-fui-geomap`)
+	b.WriteString(`<div data-geomap`)
 	b.WriteString(` data-doc-id="`)
 	b.WriteString(render.Escape(cfg.DocID))
 	b.WriteString(`" data-doc-field="`)

@@ -53,7 +53,7 @@
   // ({iframe, marker, form, csrfToken, sendEvent, request}).
 
   function parseFor(marker) {
-    var raw = marker.getAttribute("data-fui-plugin-for") || "";
+    var raw = marker.getAttribute("data-richtext-for") || "";
     var parts = raw.split(",");
     return { json: (parts[0] || "").trim(), md: (parts[1] || "").trim() };
   }

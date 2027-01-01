@@ -299,14 +299,14 @@ func TestDemoPageContainsMountAndBroker(t *testing.T) {
 }
 
 // TestMountPublishesFieldName pins the MountConfig.Field wiring: the mount
-// marker must carry the hidden-input name (data-fui-plugin-field) so the
+// marker must carry the hidden-input name (data-datagrid-field) so the
 // adapter mirrors the doc into the field THIS mount named — a custom name
 // that never reaches the adapter silently loses its view state on submit.
 func TestMountPublishesFieldName(t *testing.T) {
 	custom := Mount(MountConfig{DocID: "orders", Field: "orders_view", Doc: `{"pageSize":50}`})
 	html := string(custom)
 	for _, want := range []string{
-		`data-fui-plugin-field="orders_view"`,
+		`data-datagrid-field="orders_view"`,
 		`name="orders_view"`,
 	} {
 		if !strings.Contains(html, want) {
@@ -314,8 +314,8 @@ func TestMountPublishesFieldName(t *testing.T) {
 		}
 	}
 	def := Mount(MountConfig{DocID: "orders"})
-	if !strings.Contains(string(def), `data-fui-plugin-field="datagrid_doc"`) {
-		t.Errorf("Mount(default) missing data-fui-plugin-field=\"datagrid_doc\":\n%s", def)
+	if !strings.Contains(string(def), `data-datagrid-field="datagrid_doc"`) {
+		t.Errorf("Mount(default) missing data-datagrid-field=\"datagrid_doc\":\n%s", def)
 	}
 }
 

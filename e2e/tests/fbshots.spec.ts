@@ -61,7 +61,7 @@ test.describe("formbuilder shots", () => {
           viewport: { width: vp.width, height: vp.height },
           extraHTTPHeaders: {},
         });
-        await ctx.addCookies([{ name: "fui-color-scheme", value: scheme, url: "http://localhost:8123" }]);
+        await ctx.addCookies([{ name: "demo-color-scheme", value: scheme, url: "http://localhost:8123" }]);
         const page = await ctx.newPage();
         await boot(page, "/formbuilder");
         await page.screenshot({ path: `${DIR}/formbuilder-${scheme}-${vp.name}.png`, fullPage: true });
@@ -69,7 +69,7 @@ test.describe("formbuilder shots", () => {
       });
       test(`${scheme} ${vp.name}: live form`, async ({ browser }) => {
         const ctx = await browser.newContext({ viewport: { width: vp.width, height: vp.height } });
-        await ctx.addCookies([{ name: "fui-color-scheme", value: scheme, url: "http://localhost:8123" }]);
+        await ctx.addCookies([{ name: "demo-color-scheme", value: scheme, url: "http://localhost:8123" }]);
         const page = await ctx.newPage();
         await boot(page, "/formbuilder/live");
         await page.screenshot({ path: `${DIR}/formbuilder-live-${scheme}-${vp.name}.png`, fullPage: true });

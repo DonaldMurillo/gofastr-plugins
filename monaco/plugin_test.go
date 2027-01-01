@@ -141,7 +141,7 @@ func TestDemoPageContainsTokensMarkerAndBroker(t *testing.T) {
 	for _, want := range []string{
 		"--color-",                                   // bridged theme tokens
 		`data-fui-plugin="monaco"`,                   // generic mount marker (dispatches to monaco adapter)
-		`data-fui-plugin-for="code,language"`,        // monaco-specific hidden-field wiring
+		`data-monaco-for="code,language"`,            // monaco-specific hidden-field wiring
 		`<script src="` + pluginhost.BrokerScriptURL, // generic platform broker (loaded first)
 		`<script src="` + ConfigScriptURL,            // monaco config script (Go options -> frame)
 		`<script src="` + AdapterScriptURL,           // monaco adapter (loaded last)

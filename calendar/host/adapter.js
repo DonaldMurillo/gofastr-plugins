@@ -138,7 +138,7 @@
   // Mount helper) — a hard-coded name here would silently drop the view
   // state of any mount that named its own field.
   function docFieldFromMarker(marker) {
-    var name = marker && marker.getAttribute ? marker.getAttribute("data-fui-plugin-field") : "";
+    var name = marker && marker.getAttribute ? marker.getAttribute("data-calendar-field") : "";
     name = (name || "").trim();
     return name || "calendar_doc";
   }

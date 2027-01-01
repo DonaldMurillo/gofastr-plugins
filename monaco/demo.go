@@ -15,7 +15,7 @@ import (
 // this demo matches them. Same cookie and default as richtext's, datagrid's
 // and mermaid's demos, so the pages open in the same scheme.
 func schemeFromCookie(r *http.Request) string {
-	if c, err := r.Cookie("fui-color-scheme"); err == nil && c.Value == "light" {
+	if c, err := r.Cookie("demo-color-scheme"); err == nil && c.Value == "light" {
 		return "light"
 	}
 	return "dark"
@@ -185,8 +185,8 @@ const demoPage = `<!doctype html>
   <nav aria-label="Demo pages">
     <a class="navlink" href="/">Gallery</a>
     <a class="navlink is-active" href="/monaco" aria-current="page">Sandboxed</a>
-    <button type="button" class="fui-btn" id="settings" data-tip="View the live plugin config">⚙ Settings</button>
-    <button type="button" class="fui-btn" id="fui-scheme-toggle" aria-label="Toggle color scheme">◐ Theme</button>
+    <button type="button" class="demo-btn" id="settings" data-tip="View the live plugin config">⚙ Settings</button>
+    <button type="button" class="demo-btn" id="demo-scheme-toggle" aria-label="Toggle color scheme">◐ Theme</button>
   </nav>
 </header>
 <main>
@@ -201,7 +201,7 @@ const demoPage = `<!doctype html>
     </p>
   </section>
 
-  <form method="post" action="{{SAVE_URL}}" id="fui-demo-form">
+  <form method="post" action="{{SAVE_URL}}" id="demo-form">
     <section class="editor-card" aria-label="Monaco editor frame">
       <div class="editor-chrome" aria-hidden="true">
         <span class="dot dot-r"></span><span class="dot dot-y"></span><span class="dot dot-g"></span>
@@ -216,18 +216,18 @@ const demoPage = `<!doctype html>
     <label class="ctl">Language
       <select id="lang" data-tip="Set the syntax highlighting language">{{LANG_OPTIONS}}</select>
     </label>
-    <button type="button" class="fui-btn" id="sample" data-tip="Replace the buffer with a sample for this language">Load sample</button>
+    <button type="button" class="demo-btn" id="sample" data-tip="Replace the buffer with a sample for this language">Load sample</button>
     <span class="sep"></span>
-    <button type="button" class="fui-btn toggle" data-opt="readOnly" data-tip="Make the editor read-only">Read-only</button>
-    <button type="button" class="fui-btn toggle" data-opt="minimap" data-tip="Show the minimap">Minimap</button>
-    <button type="button" class="fui-btn toggle" data-opt="wordWrap" data-tip="Wrap long lines">Word wrap</button>
-    <button type="button" class="fui-btn toggle active" data-opt="lineNumbers" data-tip="Show line numbers">Line numbers</button>
-    <button type="button" class="fui-btn toggle" id="diff" data-tip="Compare two versions side by side">Diff view</button>
+    <button type="button" class="demo-btn toggle" data-opt="readOnly" data-tip="Make the editor read-only">Read-only</button>
+    <button type="button" class="demo-btn toggle" data-opt="minimap" data-tip="Show the minimap">Minimap</button>
+    <button type="button" class="demo-btn toggle" data-opt="wordWrap" data-tip="Wrap long lines">Word wrap</button>
+    <button type="button" class="demo-btn toggle active" data-opt="lineNumbers" data-tip="Show line numbers">Line numbers</button>
+    <button type="button" class="demo-btn toggle" id="diff" data-tip="Compare two versions side by side">Diff view</button>
     <span class="sep"></span>
     <span class="ctl font">Font
-      <button type="button" class="fui-btn sq" id="font-dec" data-tip="Smaller">A&minus;</button>
+      <button type="button" class="demo-btn sq" id="font-dec" data-tip="Smaller">A&minus;</button>
       <span id="font-val">14</span>
-      <button type="button" class="fui-btn sq" id="font-inc" data-tip="Larger">A+</button>
+      <button type="button" class="demo-btn sq" id="font-inc" data-tip="Larger">A+</button>
     </span>
   </div>
 
@@ -241,7 +241,7 @@ const demoPage = `<!doctype html>
       <span class="hint">Tap a toggle — the editor applies it live</span>
       <span class="hint">Autosaves as you type</span>
     </p>
-    <p class="save-row"><button type="submit" form="fui-demo-form" class="fui-btn fui-btn-primary">Save</button><span class="save-status" id="save-status" role="status" aria-live="polite"></span></p>
+    <p class="save-row"><button type="submit" form="demo-form" class="demo-btn demo-btn-primary">Save</button><span class="save-status" id="save-status" role="status" aria-live="polite"></span></p>
   </div>
 
   <section class="grid" aria-label="How it works">
@@ -265,7 +265,7 @@ const demoPage = `<!doctype html>
 
 <div class="modal-backdrop" id="modal" aria-hidden="true">
   <div class="modal" role="dialog" aria-modal="true" aria-label="Editor settings">
-    <div class="modal-head"><strong>Editor settings</strong><button type="button" class="fui-btn sq" id="modal-close" data-tip="Close">&times;</button></div>
+    <div class="modal-head"><strong>Editor settings</strong><button type="button" class="demo-btn sq" id="modal-close" data-tip="Close">&times;</button></div>
     <div class="settings-grid">
       <label class="srow">Language <select id="m-lang">{{LANG_OPTIONS}}</select></label>
       <label class="srow">Font size <input type="number" id="m-fontSize" min="8" max="32" step="1" value="14"></label>
@@ -277,7 +277,7 @@ const demoPage = `<!doctype html>
     </div>
     <p class="muted" style="margin-top:14px">Live config sent to the sandboxed frame:</p>
     <pre id="cfg-json"></pre>
-    <div class="modal-actions"><button type="button" class="fui-btn" id="reset">Reset to defaults</button></div>
+    <div class="modal-actions"><button type="button" class="demo-btn" id="reset">Reset to defaults</button></div>
   </div>
 </div>
 
@@ -291,17 +291,17 @@ const demoPage = `<!doctype html>
   // Theme toggle: flip data-color-scheme and persist it; the broker observes
   // the flip and re-bridges tokens to the frame.
   var html = document.documentElement;
-  var themeBtn = document.getElementById('fui-scheme-toggle');
+  var themeBtn = document.getElementById('demo-scheme-toggle');
   themeBtn.addEventListener('click', function () {
     var next = html.dataset.colorScheme === 'dark' ? 'light' : 'dark';
     html.dataset.colorScheme = next;
-    document.cookie = 'fui-color-scheme=' + next + '; path=/; max-age=31536000; samesite=lax';
+    document.cookie = 'demo-color-scheme=' + next + '; path=/; max-age=31536000; samesite=lax';
   });
 
   // --- reconfigure bridge: post host->plugin events straight to the frame -----
   var seq = 0;
   function frameWin() {
-    var f = document.querySelector('#fui-demo-form iframe') || document.querySelector('iframe');
+    var f = document.querySelector('#demo-form iframe') || document.querySelector('iframe');
     return f && f.contentWindow ? f.contentWindow : null;
   }
   function send(method, params) {
@@ -324,7 +324,7 @@ const demoPage = `<!doctype html>
   function syncUI() {
     BOOL_OPTS.forEach(function (opt) {
       var on = !!cfg[opt];
-      var tb = document.querySelector('.fui-btn.toggle[data-opt="' + opt + '"]');
+      var tb = document.querySelector('.demo-btn.toggle[data-opt="' + opt + '"]');
       if (tb) { tb.classList.toggle('active', on); tb.setAttribute('aria-pressed', String(on)); }
       var m = document.getElementById('m-' + opt);
       if (m) m.checked = on;
@@ -356,7 +356,7 @@ const demoPage = `<!doctype html>
   }
 
   // Toolbar controls.
-  document.querySelectorAll('.fui-btn.toggle[data-opt]').forEach(function (b) {
+  document.querySelectorAll('.demo-btn.toggle[data-opt]').forEach(function (b) {
     b.addEventListener('click', function () { var o = b.getAttribute('data-opt'); setOpt(o, !cfg[o]); });
   });
   langSel.addEventListener('change', function () { setLang(langSel.value); });
@@ -388,12 +388,12 @@ const demoPage = `<!doctype html>
   document.getElementById('reset').addEventListener('click', reset);
 
   // Save (POST the broker-mirrored hidden fields).
-  var form = document.getElementById('fui-demo-form');
+  var form = document.getElementById('demo-form');
   var status = document.getElementById('save-status');
   function setStatus(t, ok) { status.textContent = t; status.className = 'save-status' + (ok === false ? ' is-err' : ''); }
   // The Save button sits outside the form (the affordance strip is not form
   // markup), so wire it to the same submit path explicitly.
-  document.querySelector('.save-row .fui-btn-primary').addEventListener('click', function () {
+  document.querySelector('.save-row .demo-btn-primary').addEventListener('click', function () {
     var code = (form.querySelector('input[name=code]') || {}).value || '';
     var l = (form.querySelector('input[name=language]') || {}).value || 'plaintext';
     if (!code) { setStatus('Nothing to save yet.', false); return; }
@@ -460,13 +460,13 @@ main { width: 100%; max-width: var(--demo-measure); margin: 0 auto; padding: cla
 .hints { display: flex; flex-wrap: wrap; gap: var(--spacing-lg, 16px); color: var(--color-text-muted, #52525B); font-size: var(--text-xs, .75rem); }
 .hint { display: inline-flex; align-items: center; gap: 5px; }
 kbd { font-family: var(--font-mono, monospace); font-size: var(--text-xs, .75rem); border: 1px solid var(--color-border, #E4E4E7); border-bottom-width: 2px; border-radius: var(--radii-sm, 4px); padding: 1px 6px; background: var(--color-surface, #fff); color: var(--color-text, #18181B); }
-.fui-btn { font: inherit; font-size: var(--text-sm, .875rem); font-weight: 500; padding: 8px 16px; border: 1px solid var(--color-border, #E4E4E7); border-radius: var(--radii-md, 8px); background: var(--color-surface, #fff); color: var(--color-text, #18181B); cursor: pointer; line-height: 1.2; transition: background 150ms ease, border-color 150ms ease; }
-.fui-btn:hover { background: var(--color-surface-soft, #F4F4F5); border-color: var(--color-border-strong, #A1A1AA); }
-.fui-btn-primary { background: var(--color-primary, #e0a040); color: var(--color-primary-fg, #fff); border-color: transparent; font-weight: 600; }
-.fui-btn-primary:hover { filter: brightness(1.08); background: var(--color-primary, #e0a040); border-color: transparent; }
-.fui-btn.sq { padding: 6px 9px; }
+.demo-btn { font: inherit; font-size: var(--text-sm, .875rem); font-weight: 500; padding: 8px 16px; border: 1px solid var(--color-border, #E4E4E7); border-radius: var(--radii-md, 8px); background: var(--color-surface, #fff); color: var(--color-text, #18181B); cursor: pointer; line-height: 1.2; transition: background 150ms ease, border-color 150ms ease; }
+.demo-btn:hover { background: var(--color-surface-soft, #F4F4F5); border-color: var(--color-border-strong, #A1A1AA); }
+.demo-btn-primary { background: var(--color-primary, #e0a040); color: var(--color-primary-fg, #fff); border-color: transparent; font-weight: 600; }
+.demo-btn-primary:hover { filter: brightness(1.08); background: var(--color-primary, #e0a040); border-color: transparent; }
+.demo-btn.sq { padding: 6px 9px; }
 /* Toggled controls: the amber accent, tinted not filled, so the strip stays calm. */
-.fui-btn.toggle.active, .fui-btn.toggle[aria-pressed="true"] { background: color-mix(in srgb, var(--color-primary, #e0a040) 14%, var(--color-surface, #fff)); border-color: var(--color-primary, #e0a040); color: var(--color-text, #18181B); font-weight: 600; }
+.demo-btn.toggle.active, .demo-btn.toggle[aria-pressed="true"] { background: color-mix(in srgb, var(--color-primary, #e0a040) 14%, var(--color-surface, #fff)); border-color: var(--color-primary, #e0a040); color: var(--color-text, #18181B); font-weight: 600; }
 .save-row { display: flex; align-items: center; gap: var(--spacing-lg, 16px); }
 .save-status { font-size: var(--text-sm, .875rem); color: var(--color-text-muted, #52525B); }
 .save-status.is-err { color: var(--color-danger, #d1242f); }

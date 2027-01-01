@@ -196,7 +196,7 @@ func TestMountPublishesFieldName(t *testing.T) {
 	for _, want := range []string{
 		`data-fui-plugin="formbuilder"`,
 		`data-fui-plugin-docid="orders"`,
-		`data-fui-plugin-field="orders_schema"`,
+		`data-formbuilder-field="orders_schema"`,
 		`<input type="hidden" name="orders_schema">`,
 	} {
 		if !strings.Contains(html, want) {

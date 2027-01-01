@@ -198,7 +198,7 @@ func TestMountPublishesFieldName(t *testing.T) {
 	custom := Mount(MountConfig{DocID: "photos", Field: "photo_ops"})
 	html := string(custom)
 	for _, want := range []string{
-		`data-fui-plugin-field="photo_ops"`,
+		`data-imageedit-field="photo_ops"`,
 		`name="photo_ops"`,
 	} {
 		if !strings.Contains(html, want) {
@@ -206,8 +206,8 @@ func TestMountPublishesFieldName(t *testing.T) {
 		}
 	}
 	def := Mount(MountConfig{DocID: "photos"})
-	if !strings.Contains(string(def), `data-fui-plugin-field="imageedit_doc"`) {
-		t.Errorf("Mount(default) missing data-fui-plugin-field=\"imageedit_doc\":\n%s", def)
+	if !strings.Contains(string(def), `data-imageedit-field="imageedit_doc"`) {
+		t.Errorf("Mount(default) missing data-imageedit-field=\"imageedit_doc\":\n%s", def)
 	}
 }
 

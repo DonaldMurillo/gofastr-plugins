@@ -138,7 +138,7 @@ func TestDemoPageWiresRuntime(t *testing.T) {
 		`<link rel="stylesheet" href="` + MapCSSURL, // overlay stylesheet
 		`<script src="` + MapJSURL,                  // runtime script
 		`data-color-scheme="light"`,                 // deterministic default scheme
-		`data-fui-geomap`,                           // inline host-page mount element
+		`data-geomap`,                               // inline host-page mount element
 		`data-label="Tokyo"`,                        // flyTo e2e target card
 		`input[name="map_doc"]`,                     // canonical doc hidden field (e2e reads it)
 	} {
@@ -155,7 +155,7 @@ func TestMountRendersHostPageMarker(t *testing.T) {
 	p := New(WithDevGrantAll(), WithStyle("positron"))
 	out := string(p.Mount(MountConfig{}))
 	for _, want := range []string{
-		`data-fui-geomap`,
+		`data-geomap`,
 		`data-config="`,
 		`&quot;style&quot;:&quot;positron&quot;`, // configured style survives into data-config (HTML-escaped)
 		`data-save-url="/__gofastr/plugin/map/save"`,

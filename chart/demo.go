@@ -17,7 +17,7 @@ import (
 // by TestDemoPageContainsSSRAndMount, which asserts the served page carries
 // data-color-scheme="light" on a fresh request.
 func schemeFromCookie(r *http.Request) string {
-	if c, err := r.Cookie("fui-color-scheme"); err == nil && c.Value == "dark" {
+	if c, err := r.Cookie("demo-color-scheme"); err == nil && c.Value == "dark" {
 		return "dark"
 	}
 	return "light"
@@ -119,7 +119,7 @@ const demoPage = `<!doctype html>
     <h1>GoFastr <span class="brand-dim">/ plugins / chart</span></h1>
   </div>
   <nav aria-label="Demo">
-    <button type="button" class="fui-btn" id="fui-scheme-toggle" aria-label="Toggle color scheme">◐ Theme</button>
+    <button type="button" class="demo-btn" id="demo-scheme-toggle" aria-label="Toggle color scheme">◐ Theme</button>
   </nav>
 </header>
 <main>
@@ -134,7 +134,7 @@ const demoPage = `<!doctype html>
     </p>
   </section>
 
-  <form method="post" action="%s" id="fui-demo-form">
+  <form method="post" action="%s" id="demo-form">
     <section class="editor-card" aria-label="Chart">
       <div class="editor-chrome" aria-hidden="true">
         <span class="dot dot-r"></span><span class="dot dot-y"></span><span class="dot dot-g"></span>
@@ -151,11 +151,11 @@ const demoPage = `<!doctype html>
     <div class="under-editor">
       <div class="chart-controls">
         <div class="seg" role="group" aria-label="Chart type" id="type-switcher">%s</div>
-        <button type="button" class="fui-btn" id="reveal-ssr" aria-expanded="false" aria-controls="ssr-caption">Reveal server SVG</button>
+        <button type="button" class="demo-btn" id="reveal-ssr" aria-expanded="false" aria-controls="ssr-caption">Reveal server SVG</button>
         <span class="control-status" id="type-status" role="status" aria-live="polite"></span>
       </div>
       <p class="save-row">
-        <button type="submit" class="fui-btn fui-btn-primary">Save</button>
+        <button type="submit" class="demo-btn demo-btn-primary">Save</button>
         <span class="save-status" id="save-status" role="status" aria-live="polite"></span>
       </p>
     </div>
@@ -165,7 +165,7 @@ const demoPage = `<!doctype html>
         <textarea id="chart-spec" spellcheck="false" aria-label="Chart spec JSON"></textarea>
       </p>
       <p class="spec-editor-row">
-        <button type="button" class="fui-btn" id="apply-spec">Apply</button>
+        <button type="button" class="demo-btn" id="apply-spec">Apply</button>
         <span class="save-status" id="apply-status" role="status" aria-live="polite"></span>
       </p>
     </details>
@@ -196,16 +196,16 @@ const demoPage = `<!doctype html>
 <script>
 (function () {
   var html = document.documentElement;
-  var btn = document.getElementById('fui-scheme-toggle');
+  var btn = document.getElementById('demo-scheme-toggle');
   if (btn) {
     btn.addEventListener('click', function () {
       var next = html.dataset.colorScheme === 'dark' ? 'light' : 'dark';
       html.dataset.colorScheme = next;
-      document.cookie = 'fui-color-scheme=' + next + '; path=/; max-age=31536000; samesite=lax';
+      document.cookie = 'demo-color-scheme=' + next + '; path=/; max-age=31536000; samesite=lax';
     });
   }
   var SAVE = %q;
-  var form = document.getElementById('fui-demo-form');
+  var form = document.getElementById('demo-form');
   var status = document.getElementById('save-status');
   function specValue() {
     var input = form && form.querySelector('input[name=chart_spec]');
@@ -338,10 +338,10 @@ main { width: 100%; max-width: var(--demo-measure); margin: 0 auto; padding: cla
 .seg button[aria-pressed="true"] { background: color-mix(in srgb, var(--color-primary, #e0a040) 16%, var(--color-surface, #fff)); color: var(--color-text, #18181B); font-weight: 600; }
 .seg button:disabled { opacity: .55; cursor: wait; }
 .control-status { font-size: var(--text-sm, .875rem); color: var(--color-text-muted, #52525B); }
-.fui-btn { font: inherit; font-size: var(--text-sm, .875rem); font-weight: 500; padding: 8px 16px; border: 1px solid var(--color-border, #E4E4E7); border-radius: var(--radii-md, 8px); background: var(--color-surface, #fff); color: var(--color-text, #18181B); cursor: pointer; line-height: 1.2; transition: background 150ms ease, border-color 150ms ease; }
-.fui-btn:hover { background: var(--color-surface-soft, #F4F4F5); border-color: var(--color-border-strong, #A1A1AA); }
-.fui-btn-primary { background: var(--color-primary, #e0a040); color: var(--color-primary-fg, #fff); border-color: transparent; font-weight: 600; }
-.fui-btn-primary:hover { filter: brightness(1.08); background: var(--color-primary, #e0a040); border-color: transparent; }
+.demo-btn { font: inherit; font-size: var(--text-sm, .875rem); font-weight: 500; padding: 8px 16px; border: 1px solid var(--color-border, #E4E4E7); border-radius: var(--radii-md, 8px); background: var(--color-surface, #fff); color: var(--color-text, #18181B); cursor: pointer; line-height: 1.2; transition: background 150ms ease, border-color 150ms ease; }
+.demo-btn:hover { background: var(--color-surface-soft, #F4F4F5); border-color: var(--color-border-strong, #A1A1AA); }
+.demo-btn-primary { background: var(--color-primary, #e0a040); color: var(--color-primary-fg, #fff); border-color: transparent; font-weight: 600; }
+.demo-btn-primary:hover { filter: brightness(1.08); background: var(--color-primary, #e0a040); border-color: transparent; }
 .save-row { display: flex; align-items: center; gap: var(--spacing-lg, 16px); }
 .save-status { font-size: var(--text-sm, .875rem); color: var(--color-text-muted, #52525B); }
 .save-status.is-err { color: var(--color-danger, #d1242f); }

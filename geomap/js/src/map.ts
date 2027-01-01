@@ -8,7 +8,7 @@
 //
 // It ships as a non-framed same-origin <script> injected via UIHostOption (or
 // loaded by the demo page). On DOMContentLoaded it scans for mount elements
-// `[data-fui-geomap]` and renders a MapLibre map into each. MapLibre's own CSS
+// `[data-geomap]` and renders a MapLibre map into each. MapLibre's own CSS
 // is imported by this bundle and injected as a <style> at load.
 //
 // Features beyond the base map: editable pin labels + per-pin delete (the popup
@@ -154,8 +154,8 @@ const DARK_STYLE = "dark";
 // forever. We therefore attach one fully transparent circle layer whose entire
 // job is to make the renderer materialize the clustered tiles we then read. The
 // visible bubbles are DOM markers — see the header note.
-const CLUSTER_SOURCE = "fui-geomap-pins";
-const CLUSTER_LAYER = "fui-geomap-pins-probe";
+const CLUSTER_SOURCE = "geomap-pins";
+const CLUSTER_LAYER = "geomap-pins-probe";
 
 // ---------------------------------------------------------------------------
 // Config parsing + style resolution
@@ -284,12 +284,12 @@ class StyleSwitcherControl implements maplibregl.IControl {
   constructor(styles: string[], activeName: string, onPick: (name: string) => void) {
     this.onPick = onPick;
     this.container = document.createElement("div");
-    this.container.className = "maplibregl-ctrl maplibregl-ctrl-group fui-style-switcher";
+    this.container.className = "maplibregl-ctrl maplibregl-ctrl-group geomap-style-switcher";
     this.container.setAttribute("aria-label", "Map style");
     for (const name of styles) {
       const btn = document.createElement("button");
       btn.type = "button";
-      btn.className = "fui-style-opt";
+      btn.className = "geomap-style-opt";
       btn.textContent = name;
       btn.title = "Switch to " + name;
       btn.setAttribute("data-style", name);
@@ -304,7 +304,7 @@ class StyleSwitcherControl implements maplibregl.IControl {
 
   /** Reflect the active style in the control — also called when the host changes it. */
   setActive(name: string): void {
-    this.container.querySelectorAll(".fui-style-opt").forEach((b) => {
+    this.container.querySelectorAll(".geomap-style-opt").forEach((b) => {
       b.classList.toggle("active", b.getAttribute("data-style") === name);
     });
   }
@@ -339,21 +339,21 @@ class SearchControl implements maplibregl.IControl {
     this.onPick = onPick;
 
     this.container = document.createElement("div");
-    this.container.className = "maplibregl-ctrl fui-search";
+    this.container.className = "maplibregl-ctrl geomap-search";
 
     const form = document.createElement("form");
-    form.className = "fui-search-form";
+    form.className = "geomap-search-form";
     form.setAttribute("role", "search");
 
     this.input = document.createElement("input");
     this.input.type = "search";
-    this.input.className = "fui-search-input";
+    this.input.className = "geomap-search-input";
     this.input.placeholder = "Search places…";
     this.input.setAttribute("aria-label", "Search places");
 
     const btn = document.createElement("button");
     btn.type = "submit";
-    btn.className = "fui-search-btn";
+    btn.className = "geomap-search-btn";
     btn.textContent = "Go";
     btn.setAttribute("aria-label", "Search");
 
@@ -361,12 +361,12 @@ class SearchControl implements maplibregl.IControl {
     form.appendChild(btn);
 
     this.status = document.createElement("div");
-    this.status.className = "fui-search-status";
+    this.status.className = "geomap-search-status";
     this.status.setAttribute("role", "status");
     this.status.setAttribute("aria-live", "polite");
 
     this.results = document.createElement("ul");
-    this.results.className = "fui-search-results";
+    this.results.className = "geomap-search-results";
     this.results.hidden = true;
 
     this.container.appendChild(form);
@@ -407,7 +407,7 @@ class SearchControl implements maplibregl.IControl {
       const li = document.createElement("li");
       const b = document.createElement("button");
       b.type = "button";
-      b.className = "fui-search-result";
+      b.className = "geomap-search-result";
       b.textContent = hit.label;
       b.title = hit.label;
       b.setAttribute("data-lat", String(hit.lat));
@@ -790,26 +790,26 @@ class MapController implements GeomapController {
    */
   private createMarker(id: string, lat: number, lng: number, label: string): void {
     const content = document.createElement("div");
-    content.className = "fui-pin-pop";
+    content.className = "geomap-pin-pop";
 
     const input = document.createElement("input");
     input.type = "text";
-    input.className = "fui-pin-label";
+    input.className = "geomap-pin-label";
     input.value = label;
     input.readOnly = this.readOnly;
     input.setAttribute("aria-label", "Pin label");
     input.setAttribute("data-pin", id);
 
     const actions = document.createElement("div");
-    actions.className = "fui-pin-actions";
+    actions.className = "geomap-pin-actions";
 
     const coord = document.createElement("span");
-    coord.className = "fui-pin-coord";
+    coord.className = "geomap-pin-coord";
     coord.textContent = round6(lat).toFixed(4) + ", " + round6(lng).toFixed(4);
 
     const del = document.createElement("button");
     del.type = "button";
-    del.className = "fui-pin-delete";
+    del.className = "geomap-pin-delete";
     del.textContent = "Delete";
     del.hidden = this.readOnly;
     del.setAttribute("data-pin", id);
@@ -857,7 +857,7 @@ class MapController implements GeomapController {
     // Cluster bubbles are maplibregl.Markers too, so `.maplibregl-marker` alone
     // cannot tell a pin from a bubble. Tag pins explicitly.
     const markerEl = marker.getElement();
-    markerEl.classList.add("fui-pin");
+    markerEl.classList.add("geomap-pin");
     markerEl.setAttribute("data-pin", id);
     // NO stopPropagation here — see the map click handler. MapLibre needs this
     // event to reach the map to toggle the popup.
@@ -1041,7 +1041,7 @@ class MapController implements GeomapController {
     clusters.forEach((c, cid) => {
       const el = document.createElement("button");
       el.type = "button";
-      el.className = "fui-cluster";
+      el.className = "geomap-cluster";
       el.textContent = String(c.count);
       el.setAttribute("data-count", String(c.count));
       el.setAttribute("aria-label", c.count + " pins — click to zoom in");
@@ -1155,7 +1155,7 @@ function createController(el: HTMLElement): MapController | null {
 }
 
 function boot(): void {
-  const mounts = Array.from(document.querySelectorAll<HTMLElement>("[data-fui-geomap]"));
+  const mounts = Array.from(document.querySelectorAll<HTMLElement>("[data-geomap]"));
   const all = mounts.map(createController).filter((c): c is MapController => c !== null);
   window.__gofastrGeomapAll = all;
   if (all.length > 0 && !window.__gofastrGeomap) window.__gofastrGeomap = all[0];

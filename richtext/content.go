@@ -79,7 +79,7 @@ func (p *Plugin) articleInput(c contentui.EditorContext) render.HTML {
 					Capabilities: strings.Join(caps, ","),
 					Attributes: []pluginhost.Attribute{
 						{Name: "id", Value: control.ID},
-						{Name: "data-fui-plugin-for", Value: c.Name},
+						{Name: "data-richtext-for", Value: c.Name},
 						{Name: "data-richtext-label", Value: c.Label},
 						{Name: "data-richtext-describedby", Value: control.DescribedBy},
 					},

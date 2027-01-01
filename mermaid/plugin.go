@@ -191,7 +191,7 @@ func Mount(cfg MountConfig) render.HTML {
 		MinHeight: cfg.MinHeight,
 		Doc:       cfg.Doc,
 		Attributes: []pluginhost.Attribute{
-			{Name: "data-fui-plugin-for", Value: cfg.SourceField},
+			{Name: "data-mermaid-for", Value: cfg.SourceField},
 		},
 		Fields: []pluginhost.Field{
 			{Name: cfg.SourceField},
