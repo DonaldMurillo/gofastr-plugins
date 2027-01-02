@@ -259,10 +259,13 @@ function mountDiffEditor(diff: DiffConfig, lang: string): void {
   wireEditor(editor);
 }
 
+function currentCode(): string {
+  return editor ? editor.getValue() : code;
+}
+
 function wireEditor(ed: monaco.editor.IStandaloneCodeEditor): void {
   ed.onDidChangeModelContent(() => {
     dirty = true;
-    code = ed.getValue();
     scheduleDocChanged();
     scheduleAutosave();
   });
@@ -291,6 +294,7 @@ function mount(): void {
 function remount(): void {
   // Tear down the current editor and re-mount (called on a config/scheme change
   // that the live editor cannot apply in place, e.g. switching diff<->normal).
+  code = currentCode();
   disposeEditor();
   mount();
 }
@@ -330,11 +334,13 @@ function scheduleAutosave(): void {
 
 function emitDocChanged(): void {
   if (!hasCap("document:write")) return;
+  code = currentCode();
   sendEvent("docChanged", { code, language });
 }
 
 function emitSave(): void {
   if (!hasCap("document:write")) return;
+  code = currentCode();
   sendEvent("save", { code, language, schemaVersion: SCHEMA_VERSION });
   dirty = false;
 }
@@ -384,6 +390,7 @@ function handleThemeChanged(params: unknown): void {
 }
 
 function handleRequestSave(): { code: string; language: string; schemaVersion: string } {
+  code = currentCode();
   return { code, language, schemaVersion: SCHEMA_VERSION };
 }
 

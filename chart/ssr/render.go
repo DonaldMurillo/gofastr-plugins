@@ -16,7 +16,7 @@ import (
 // with conservative fallbacks, so it is correct on its own — that is the
 // whole point of the SSR path.
 func Render(s Spec) render.HTML {
-	xDom, yDom := Extents(s)
+	xDom, yDom, barGap := extentsWithGap(s)
 	W, H := *s.Options.Width, *s.Options.Height
 
 	// ── geometry ───────────────────────────────────────────────────────
@@ -53,8 +53,12 @@ func Render(s Spec) render.HTML {
 	xLabels := TickLabels(xDom, *s.Axes.X.TickCount)
 	yLabels := TickLabels(yDom, *s.Axes.Y.TickCount)
 
+	totalPts := 0
+	for _, ser := range s.Series {
+		totalPts += len(ser.Points)
+	}
 	var b strings.Builder
-	b.Grow(4096)
+	b.Grow(4096 + totalPts*96)
 
 	aria := s.Title
 	if aria == "" {
@@ -110,12 +114,9 @@ func Render(s Spec) render.HTML {
 			writeArea(&b, pts, sx, sy, sy(0))
 			writeDots(&b, pts, sx, sy, 3.5)
 		case TypeBar:
-			writeBars(&b, s, i, sx, sy, yDom)
+			writeBars(&b, s, i, sx, sy, yDom, barGap)
 		case TypeScatter:
-			for _, p := range ser.Points {
-				fmt.Fprintf(&b, `<circle class="gofastr-chart-dot" cx="%s" cy="%s" r="4"/>`,
-					fnum(sx(*p.X)), fnum(sy(*p.Y)))
-			}
+			writeScatterDots(&b, ser.Points, sx, sy)
 		}
 		b.WriteString(`</g>`)
 	}
@@ -208,25 +209,44 @@ func writePolyline(b *strings.Builder, pts []Point, sx, sy func(float64) float64
 	if len(pts) == 0 {
 		return
 	}
-	var pb strings.Builder
+	var scratch [32]byte
+	b.WriteString(`<polyline class="gofastr-chart-line" points="`)
 	for i, p := range pts {
 		if i > 0 {
-			pb.WriteByte(' ')
+			b.WriteByte(' ')
 		}
-		pb.WriteString(fnum(sx(*p.X)))
-		pb.WriteByte(',')
-		pb.WriteString(fnum(sy(*p.Y)))
+		b.Write(strconv.AppendFloat(scratch[:0], sx(*p.X), 'f', 2, 64))
+		b.WriteByte(',')
+		b.Write(strconv.AppendFloat(scratch[:0], sy(*p.Y), 'f', 2, 64))
 	}
-	fmt.Fprintf(b, `<polyline class="gofastr-chart-line" points="%s"/>`, pb.String())
+	b.WriteString(`"/>`)
 }
 
 // writeDots beads each data point with a small dot so the values are
 // readable on line and area charts — the same treatment the hydrated Plot
 // chart gives (the frame draws r=3.5 dots on line/area too).
 func writeDots(b *strings.Builder, pts []Point, sx, sy func(float64) float64, r float64) {
+	var scratch, rScratch [32]byte
+	rBytes := strconv.AppendFloat(rScratch[:0], r, 'f', 2, 64)
 	for _, p := range pts {
-		fmt.Fprintf(b, `<circle class="gofastr-chart-dot" cx="%s" cy="%s" r="%s"/>`,
-			fnum(sx(*p.X)), fnum(sy(*p.Y)), fnum(r))
+		b.WriteString(`<circle class="gofastr-chart-dot" cx="`)
+		b.Write(strconv.AppendFloat(scratch[:0], sx(*p.X), 'f', 2, 64))
+		b.WriteString(`" cy="`)
+		b.Write(strconv.AppendFloat(scratch[:0], sy(*p.Y), 'f', 2, 64))
+		b.WriteString(`" r="`)
+		b.Write(rBytes)
+		b.WriteString(`"/>`)
+	}
+}
+
+func writeScatterDots(b *strings.Builder, pts []Point, sx, sy func(float64) float64) {
+	var scratch [32]byte
+	for _, p := range pts {
+		b.WriteString(`<circle class="gofastr-chart-dot" cx="`)
+		b.Write(strconv.AppendFloat(scratch[:0], sx(*p.X), 'f', 2, 64))
+		b.WriteString(`" cy="`)
+		b.Write(strconv.AppendFloat(scratch[:0], sy(*p.Y), 'f', 2, 64))
+		b.WriteString(`" r="4"/>`)
 	}
 }
 
@@ -234,28 +254,28 @@ func writeArea(b *strings.Builder, pts []Point, sx, sy func(float64) float64, ba
 	if len(pts) == 0 {
 		return
 	}
-	var pb strings.Builder
-	pb.WriteString("M")
-	pb.WriteString(fnum(sx(*pts[0].X)))
-	pb.WriteByte(',')
-	pb.WriteString(fnum(sy(*pts[0].Y)))
+	var scratch, baseScratch [32]byte
+	baseBytes := strconv.AppendFloat(baseScratch[:0], baseY, 'f', 2, 64)
+	b.WriteString(`<path class="gofastr-chart-area" d="M`)
+	b.Write(strconv.AppendFloat(scratch[:0], sx(*pts[0].X), 'f', 2, 64))
+	b.WriteByte(',')
+	b.Write(strconv.AppendFloat(scratch[:0], sy(*pts[0].Y), 'f', 2, 64))
 	for _, p := range pts[1:] {
-		pb.WriteString(" L")
-		pb.WriteString(fnum(sx(*p.X)))
-		pb.WriteByte(',')
-		pb.WriteString(fnum(sy(*p.Y)))
+		b.WriteString(` L`)
+		b.Write(strconv.AppendFloat(scratch[:0], sx(*p.X), 'f', 2, 64))
+		b.WriteByte(',')
+		b.Write(strconv.AppendFloat(scratch[:0], sy(*p.Y), 'f', 2, 64))
 	}
 	last := pts[len(pts)-1]
-	pb.WriteString(" L")
-	pb.WriteString(fnum(sx(*last.X)))
-	pb.WriteByte(',')
-	pb.WriteString(fnum(baseY))
-	pb.WriteString(" L")
-	pb.WriteString(fnum(sx(*pts[0].X)))
-	pb.WriteByte(',')
-	pb.WriteString(fnum(baseY))
-	pb.WriteString(" Z")
-	fmt.Fprintf(b, `<path class="gofastr-chart-area" d="%s"/>`, pb.String())
+	b.WriteString(` L`)
+	b.Write(strconv.AppendFloat(scratch[:0], sx(*last.X), 'f', 2, 64))
+	b.WriteByte(',')
+	b.Write(baseBytes)
+	b.WriteString(` L`)
+	b.Write(strconv.AppendFloat(scratch[:0], sx(*pts[0].X), 'f', 2, 64))
+	b.WriteByte(',')
+	b.Write(baseBytes)
+	b.WriteString(` Z"/>`)
 	writePolyline(b, pts, sx, sy)
 }
 
@@ -264,7 +284,7 @@ func writeArea(b *strings.Builder, pts []Point, sx, sy func(float64) float64, ba
 // each bar fills 90% of its slot, centered on its slot. The frame bundle
 // computes the identical layout in data units (chart/js/src/chart.ts), so
 // both renderers draw the same side-by-side bars.
-func writeBars(b *strings.Builder, s Spec, seriesIdx int, sx, sy func(float64) float64, yDom [2]float64) {
+func writeBars(b *strings.Builder, s Spec, seriesIdx int, sx, sy func(float64) float64, yDom [2]float64, gap float64) {
 	ser := s.Series[seriesIdx]
 	if len(ser.Points) == 0 {
 		return
@@ -273,14 +293,14 @@ func writeBars(b *strings.Builder, s Spec, seriesIdx int, sx, sy func(float64) f
 	zero := sy(math.Min(math.Max(0, yDom[0]), yDom[1]))
 
 	var barRect func(px float64) (left, width float64)
-	if g := minXGap(s); math.IsInf(g, 1) {
+	if math.IsInf(gap, 1) {
 		// Single distinct x: no gap to scale from. Fixed 24px bars,
 		// dodged by 24px slots (pinned by the golden tests).
 		slot := 24.0
 		off := (float64(seriesIdx) - (float64(n)-1)/2) * slot
 		barRect = func(px float64) (float64, float64) { return sx(px) + off - 12, 24 }
 	} else {
-		slot := 0.8 * g / float64(n)
+		slot := 0.8 * gap / float64(n)
 		barW := 0.9 * slot
 		off := (float64(seriesIdx) - (float64(n)-1)/2) * slot
 		barRect = func(px float64) (float64, float64) {
@@ -288,6 +308,7 @@ func writeBars(b *strings.Builder, s Spec, seriesIdx int, sx, sy func(float64) f
 			return l, r - l
 		}
 	}
+	var scratch [32]byte
 	for _, p := range ser.Points {
 		yy := sy(*p.Y)
 		top, h := yy, zero-yy
@@ -295,12 +316,29 @@ func writeBars(b *strings.Builder, s Spec, seriesIdx int, sx, sy func(float64) f
 			top, h = zero, yy-zero
 		}
 		l, w := barRect(*p.X)
-		fmt.Fprintf(b, `<rect class="gofastr-chart-bar" x="%s" y="%s" width="%s" height="%s"/>`,
-			fnum(l), fnum(top), fnum(w), fnum(math.Max(h, 0)))
+		b.WriteString(`<rect class="gofastr-chart-bar" x="`)
+		b.Write(strconv.AppendFloat(scratch[:0], l, 'f', 2, 64))
+		b.WriteString(`" y="`)
+		b.Write(strconv.AppendFloat(scratch[:0], top, 'f', 2, 64))
+		b.WriteString(`" width="`)
+		b.Write(strconv.AppendFloat(scratch[:0], w, 'f', 2, 64))
+		b.WriteString(`" height="`)
+		b.Write(strconv.AppendFloat(scratch[:0], math.Max(h, 0), 'f', 2, 64))
+		b.WriteString(`"/>`)
 	}
 }
 
 func sortedByX(pts []Point) []Point {
+	alreadySorted := true
+	for i := 1; i < len(pts); i++ {
+		if *pts[i].X < *pts[i-1].X {
+			alreadySorted = false
+			break
+		}
+	}
+	if alreadySorted {
+		return pts
+	}
 	out := append([]Point(nil), pts...)
 	sort.SliceStable(out, func(i, j int) bool { return *out[i].X < *out[j].X })
 	return out

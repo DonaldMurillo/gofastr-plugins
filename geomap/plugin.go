@@ -362,7 +362,13 @@ func (p *Plugin) DefaultConfig() MapConfig { return p.defaultConfig }
 // proxy: MapLibre fetches OpenFreeMap directly from the host page.
 func (p *Plugin) Init(app *framework.App) error {
 	rt := app.Router()
+	a := hashedAssets()
 	srv := pluginhost.NewAssetServer(nil, RoutePrefix, nil)
+	srv.AddBytes(a.jsURL, "text/javascript; charset=utf-8", false, mapJSBytes,
+		pluginhost.WithCache(pluginhost.CachePublicImmutable))
+	srv.AddBytes(a.cssURL, "text/css; charset=utf-8", false, mapCSSBytes,
+		pluginhost.WithCache(pluginhost.CachePublicImmutable))
+	// Legacy unhashed routes kept for backward compatibility.
 	srv.AddBytes(MapJSURL, "text/javascript; charset=utf-8", false, mapJSBytes)
 	srv.AddBytes(MapCSSURL, "text/css; charset=utf-8", false, mapCSSBytes)
 	srv.Register(rt)
@@ -431,7 +437,7 @@ func (p *Plugin) memSave(_ context.Context, req SaveRequest) error {
 // The platform broker is NOT needed (the map is a trusted host-page plugin, no
 // sandboxed iframe), so only the runtime script is injected.
 func UIHostOption() uihost.Option {
-	return uihost.WithExtraScripts(MapJSURL)
+	return uihost.WithExtraScripts(hashedAssets().jsURL)
 }
 
 // MountConfig configures [Plugin.Mount].

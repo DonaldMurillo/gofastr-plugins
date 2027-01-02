@@ -1,11 +1,14 @@
 package logstream
 
 import (
+	"bufio"
+	"bytes"
 	"encoding/json"
 	"errors"
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/DonaldMurillo/gofastr-plugins/pluginhost"
@@ -41,16 +44,222 @@ const (
 	// source goroutine forever. The request context cancels on clean
 	// disconnects; this deadline catches the unclean ones.
 	stallWriteTimeout = 10 * time.Second
+
+	// Coalescing stream writer thresholds: batch burst traffic into ~4 KiB /
+	// 24-line flushes while keeping quiet live tails within 10 ms latency.
+	streamBufSize       = 8192
+	streamFlushBytes    = 4096
+	streamFlushLines    = 24
+	streamFlushDelay    = 10 * time.Millisecond
+	deadlineRefreshStep = time.Second
 )
 
 // stallTimeout is a var so tests can shrink it (a 10 s real-world stall is
 // correct; a 10 s test is slow).
 var stallTimeout = stallWriteTimeout
 
+var lineSanitizer = strings.NewReplacer("\r\n", " ", "\r", " ", "\n", " ")
+
+// streamWriter batches NDJSON writes through a bufio.Writer and flushes when
+// the buffer reaches 4 KiB, 24 lines, or after a 10 ms idle timer. All access
+// is serialized by mu so the background timer can never race with yield or
+// touch the ResponseWriter after handleStream returns.
+type streamWriter struct {
+	mu                sync.Mutex
+	bw                *bufio.Writer
+	flusher           http.Flusher
+	rc                *http.ResponseController
+	deadlineSupported bool
+	refreshInterval   time.Duration
+	lastDeadline      time.Time
+	encBuf            bytes.Buffer
+	enc               *json.Encoder
+	pendingLines      int
+	timer             *time.Timer
+	timerArmed        bool
+	flushErr          error
+	closed            bool
+}
+
+func newStreamWriter(w http.ResponseWriter, flusher http.Flusher) *streamWriter {
+	rc := http.NewResponseController(w)
+	now := time.Now()
+	deadlineSupported := rc.SetWriteDeadline(now.Add(stallTimeout)) == nil
+	refreshInterval := deadlineRefreshStep
+	if half := stallTimeout / 2; half > 0 && half < refreshInterval {
+		refreshInterval = half
+	}
+	sw := &streamWriter{
+		bw:                bufio.NewWriterSize(w, streamBufSize),
+		flusher:           flusher,
+		rc:                rc,
+		deadlineSupported: deadlineSupported,
+		refreshInterval:   refreshInterval,
+		lastDeadline:      now,
+	}
+	sw.encBuf.Grow(256)
+	sw.enc = json.NewEncoder(&sw.encBuf)
+	return sw
+}
+
+func (sw *streamWriter) refreshDeadlineLocked() error {
+	if !sw.deadlineSupported {
+		return nil
+	}
+	now := time.Now()
+	if now.Sub(sw.lastDeadline) < sw.refreshInterval {
+		return nil
+	}
+	if err := sw.rc.SetWriteDeadline(now.Add(stallTimeout)); err != nil {
+		return err
+	}
+	sw.lastDeadline = now
+	return nil
+}
+
+func (sw *streamWriter) flushLocked() error {
+	if sw.bw.Buffered() == 0 {
+		return nil
+	}
+	if err := sw.refreshDeadlineLocked(); err != nil {
+		return err
+	}
+	if err := sw.bw.Flush(); err != nil {
+		return err
+	}
+	sw.flusher.Flush()
+	sw.pendingLines = 0
+	return nil
+}
+
+// appendFastJSONLine writes {"seq":N,"text":"..."}\n matching encoding/json
+// byte-for-byte for ASCII + ANSI ESC text without reflection or heap allocs.
+// Returns (dst, false) when non-ASCII or uncommon control bytes require the
+// standard json.Encoder fallback.
+func appendFastJSONLine(dst []byte, line Line) ([]byte, bool) {
+	dst = append(dst, `{"seq":`...)
+	dst = strconv.AppendUint(dst, line.Seq, 10)
+	dst = append(dst, `,"text":"`...)
+	s := line.Text
+	last := 0
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c >= 0x20 && c < 0x7f && c != '"' && c != '\\' && c != '<' && c != '>' && c != '&' {
+			continue
+		}
+		var esc string
+		switch c {
+		case '"':
+			esc = `\"`
+		case '\\':
+			esc = `\\`
+		case '\t':
+			esc = `\t`
+		case '\x1b':
+			esc = `\u001b`
+		case '<':
+			esc = `\u003c`
+		case '>':
+			esc = `\u003e`
+		case '&':
+			esc = `\u0026`
+		default:
+			return dst[:0], false
+		}
+		if i > last {
+			dst = append(dst, s[last:i]...)
+		}
+		dst = append(dst, esc...)
+		last = i + 1
+	}
+	if last < len(s) {
+		dst = append(dst, s[last:]...)
+	}
+	dst = append(dst, "\"}\n"...)
+	return dst, true
+}
+
+func (sw *streamWriter) encodeLineLocked(line Line) ([]byte, error) {
+	raw := sw.encBuf.AvailableBuffer()
+	if out, ok := appendFastJSONLine(raw, line); ok {
+		return out, nil
+	}
+	sw.encBuf.Reset()
+	if err := sw.enc.Encode(line); err != nil {
+		return nil, err
+	}
+	return sw.encBuf.Bytes(), nil
+}
+
+func (sw *streamWriter) writeLine(line Line) error {
+	sw.mu.Lock()
+	defer sw.mu.Unlock()
+
+	if sw.flushErr != nil {
+		return sw.flushErr
+	}
+	rec, err := sw.encodeLineLocked(line)
+	if err != nil {
+		return err
+	}
+	// If this write will trigger an underlying bufio flush, make sure the
+	// socket write deadline has been refreshed first.
+	if sw.bw.Buffered()+len(rec) >= streamBufSize {
+		if err := sw.refreshDeadlineLocked(); err != nil {
+			return err
+		}
+	}
+	if _, err := sw.bw.Write(rec); err != nil {
+		return err
+	}
+	sw.pendingLines++
+	if sw.bw.Buffered() >= streamFlushBytes || sw.pendingLines >= streamFlushLines {
+		if sw.timerArmed {
+			sw.timer.Stop()
+			sw.timerArmed = false
+		}
+		return sw.flushLocked()
+	}
+	if !sw.timerArmed {
+		if sw.timer == nil {
+			sw.timer = time.AfterFunc(streamFlushDelay, sw.onFlushTimer)
+		} else {
+			sw.timer.Reset(streamFlushDelay)
+		}
+		sw.timerArmed = true
+	}
+	return nil
+}
+
+func (sw *streamWriter) onFlushTimer() {
+	sw.mu.Lock()
+	defer sw.mu.Unlock()
+	sw.timerArmed = false
+	if sw.closed || sw.bw.Buffered() == 0 {
+		return
+	}
+	if err := sw.flushLocked(); err != nil && sw.flushErr == nil {
+		sw.flushErr = err
+	}
+}
+
+func (sw *streamWriter) close() {
+	sw.mu.Lock()
+	defer sw.mu.Unlock()
+	sw.closed = true
+	if sw.timer != nil {
+		sw.timer.Stop()
+		sw.timerArmed = false
+	}
+	if sw.flushErr == nil && sw.bw.Buffered() > 0 {
+		_ = sw.flushLocked()
+	}
+}
+
 // handleStream implements GET StreamURL: it gates on stream:read, then hands
 // the connection to the host's source, which pushes lines until the consumer
-// goes away. The response is chunked NDJSON flushed per line — the HTTP shape
-// of "the host pushes without being asked".
+// goes away. The response is chunked NDJSON with bounded coalescing — bursts
+// batch into 4 KiB / 24-line flushes while quiet tails flush within 10 ms.
 func (p *Plugin) handleStream(w http.ResponseWriter, r *http.Request) {
 	if !p.allow(r, CapStreamRead) {
 		pluginhost.WriteCapabilityDenied(w, CapStreamRead)
@@ -76,38 +285,17 @@ func (p *Plugin) handleStream(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusOK)
 	flusher.Flush() // ship headers before the first line blocks on the source
 
-	// Per-line write deadline where the host stack supports it: the consumer
-	// is expected to drain greedily (the host adapter does); a full socket
-	// buffer means the client died without RST, and the source must be
-	// released. Some host middleware wraps the ResponseWriter past what
-	// http.NewResponseController can reach (gofastr's router does) — there
-	// the deadline degrades to a no-op and disconnect detection falls back
-	// to the request context, which fires on clean closes.
-	rc := http.NewResponseController(w)
-	deadlineSupported := rc.SetWriteDeadline(time.Now().Add(stallTimeout)) == nil
+	sw := newStreamWriter(w, flusher)
+	defer sw.close()
 
 	_ = p.source(r.Context(), after, func(line Line) error {
-		line.Text = sanitizeLine(line.Text)
 		if line.Seq <= after {
 			// The contract says the source filters; enforcing it here too
 			// costs nothing and keeps reconnect replay exact.
 			return nil
 		}
-		buf, mErr := json.Marshal(line)
-		if mErr != nil {
-			return mErr
-		}
-		buf = append(buf, '\n')
-		if deadlineSupported {
-			if dlErr := rc.SetWriteDeadline(time.Now().Add(stallTimeout)); dlErr != nil {
-				return dlErr
-			}
-		}
-		if _, wErr := w.Write(buf); wErr != nil {
-			return wErr
-		}
-		flusher.Flush()
-		return nil
+		line.Text = sanitizeLine(line.Text)
+		return sw.writeLine(line)
 	})
 	// A cancelled context is the normal disconnect path, not an error; the
 	// yield-error cases (dead client, stalled consumer) have no response
@@ -135,7 +323,7 @@ func parseAfter(r *http.Request) (uint64, error) {
 // bound. ANSI escapes are preserved untouched.
 func sanitizeLine(text string) string {
 	if strings.ContainsAny(text, "\r\n") {
-		text = strings.NewReplacer("\r\n", " ", "\r", " ", "\n", " ").Replace(text)
+		text = lineSanitizer.Replace(text)
 	}
 	if len(text) > maxLineBytes {
 		text = text[:maxLineBytes]

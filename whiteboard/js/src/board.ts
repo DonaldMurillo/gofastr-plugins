@@ -45,6 +45,16 @@ interface RemoteCursor {
   expiresAt: number;
 }
 
+interface CachedStroke {
+  id: string;
+  stamp: string;
+  stroke: Stroke;
+  minX: number;
+  minY: number;
+  maxX: number;
+  maxY: number;
+}
+
 const REMOTE_ORIGIN = "remote"; // Yjs transaction origin for host-delivered updates
 
 // --- module state (single instance per frame) --------------------------------
@@ -52,6 +62,8 @@ let ydoc: Y.Doc | null = null;
 let strokes: Y.Map<Stroke> | null = null;
 let canvas: HTMLCanvasElement | null = null;
 let ctx: CanvasRenderingContext2D | null = null;
+let liveCanvas: HTMLCanvasElement | null = null;
+let liveCtx: CanvasRenderingContext2D | null = null;
 let cursorsEl: HTMLElement | null = null;
 let statusEl: HTMLElement | null = null;
 let swatchEl: HTMLElement | null = null;
@@ -68,6 +80,12 @@ let drawing = false;
 let erasing = false;
 let currentPoints: number[] = [];
 let redrawQueued = false;
+let liveRaf = 0;
+let backingDirty = true;
+const cachedById = new Map<string, CachedStroke>();
+let cachedStrokes: CachedStroke[] = [];
+let pendingAppends: Stroke[] = [];
+let cachedCanvasRect: DOMRect | null = null;
 let resizeObserver: ResizeObserver | null = null;
 let lastPresenceSent = 0;
 let presenceTimer = 0;
@@ -102,6 +120,44 @@ export function computeProbes(): { cookieEmpty: boolean; parentBlocked: boolean;
   return { cookieEmpty, parentBlocked, storageBlocked };
 }
 
+// --- stroke index (cached sort order + AABBs) --------------------------------
+
+/** Extract the 4th `-`-delimited field (`id.split("-")[3] ?? ""`) without allocating an array. */
+function parseStamp(id: string): string {
+  let dash = 0;
+  let start = -1;
+  for (let i = 0; i < id.length; i++) {
+    if (id.charCodeAt(i) === 45 /* '-' */) {
+      dash++;
+      if (dash === 3) start = i + 1;
+      else if (dash === 4) return id.slice(start, i);
+    }
+  }
+  return start >= 0 ? id.slice(start) : "";
+}
+
+function compareCached(a: CachedStroke, b: CachedStroke): number {
+  if (a.stamp !== b.stamp) return a.stamp < b.stamp ? -1 : 1;
+  return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
+}
+
+function makeCachedStroke(id: string, stroke: Stroke): CachedStroke {
+  const pts = stroke.points;
+  let minX = Infinity;
+  let minY = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+  for (let i = 0; i < pts.length; i += 2) {
+    const px = pts[i];
+    const py = pts[i + 1];
+    if (px < minX) minX = px;
+    if (px > maxX) maxX = px;
+    if (py < minY) minY = py;
+    if (py > maxY) maxY = py;
+  }
+  return { id, stamp: parseStamp(id), stroke, minX, minY, maxX, maxY };
+}
+
 // --- canvas ------------------------------------------------------------------
 
 function quantize(v: number): number {
@@ -110,7 +166,9 @@ function quantize(v: number): number {
 }
 
 function toCanvasSpace(x: number, y: number): { x: number; y: number } {
-  const rect = canvas ? canvas.getBoundingClientRect() : { width: 1, height: 1, x: 0, y: 0 } as DOMRect;
+  const rect =
+    cachedCanvasRect ??
+    (canvas ? (cachedCanvasRect = canvas.getBoundingClientRect()) : ({ width: 1, height: 1, left: 0, top: 0 } as DOMRect));
   return {
     x: quantize((x - rect.left) / Math.max(1, rect.width)),
     y: quantize((y - rect.top) / Math.max(1, rect.height)),
@@ -147,7 +205,7 @@ function strokeColor(): string {
   return t || "#e0a040";
 }
 
-/** Full redraw, rAF-batched: the map is the truth, the canvas is a cache. */
+/** Backing-canvas redraw, rAF-batched: the map is the truth, the canvas is a cache. */
 function scheduleRedraw(): void {
   if (redrawQueued || !canvas) return;
   redrawQueued = true;
@@ -155,7 +213,7 @@ function scheduleRedraw(): void {
   const run = () => {
     if (!redrawQueued) return;
     redrawQueued = false;
-    redraw();
+    flushBacking();
   };
   requestAnimationFrame(run);
   // requestAnimationFrame does NOT fire in a page that is not painting — a
@@ -169,41 +227,62 @@ function scheduleRedraw(): void {
 
 /** Strokes in a replica-independent paint order: creation time, then id. */
 function orderedStrokes(): Stroke[] {
-  if (!strokes) return [];
-  const stamp = (id: string): string => id.split("-")[3] ?? "";
-  return [...strokes.entries()]
-    .sort((a, b) => {
-      const ta = stamp(a[0]);
-      const tb = stamp(b[0]);
-      if (ta !== tb) return ta < tb ? -1 : 1;
-      return a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0;
-    })
-    .map(([, s]) => s);
+  return cachedStrokes.map((e) => e.stroke);
 }
 
-function redraw(): void {
+function flushBacking(): void {
   if (!ctx || !canvas) return;
   const w = canvas.width;
   const h = canvas.height;
-  ctx.clearRect(0, 0, w, h);
-  if (!strokes) return;
-  // Paint in a DETERMINISTIC order, not the CRDT's iteration order.
-  //
-  // Yjs guarantees every replica converges on the same SET of strokes; it says
-  // nothing about the order a Y.Map yields them in, and two replicas that
-  // received the same strokes by different routes iterate them differently.
-  // Overlapping strokes then composite in a different z-order and the two
-  // boards render different pixels while holding identical documents — which
-  // is exactly what the offline-convergence journey caught.
-  //
-  // Stroke ids are `s-<pid>-<clientID>-<base36 ms>-<rand>`, so the timestamp
-  // field gives chronological z-order (later strokes on top, which is what a
-  // drawing surface should do) and the whole id breaks ties. Both are stable
-  // across replicas.
-  for (const s of orderedStrokes()) drawStrokePath(ctx, w, h, s);
+  if (w <= 0 || h <= 0) return;
+  if (backingDirty) {
+    ctx.clearRect(0, 0, w, h);
+    // Paint in DETERMINISTIC order (pre-sorted in strokes.observe):
+    // chronological z-order by stamp, id breaks ties.
+    for (let i = 0; i < cachedStrokes.length; i++) {
+      drawStrokePath(ctx, w, h, cachedStrokes[i].stroke);
+    }
+    backingDirty = false;
+    pendingAppends.length = 0;
+  } else if (pendingAppends.length > 0) {
+    for (let i = 0; i < pendingAppends.length; i++) {
+      drawStrokePath(ctx, w, h, pendingAppends[i]);
+    }
+    pendingAppends.length = 0;
+  }
+}
+
+function paintLiveStroke(): void {
+  liveRaf = 0;
+  if (!liveCtx || !liveCanvas) return;
+  const w = liveCanvas.width;
+  const h = liveCanvas.height;
+  liveCtx.clearRect(0, 0, w, h);
   if (drawing && currentPoints.length >= 2) {
-    // The in-progress local stroke renders immediately (not yet in the CRDT).
-    drawStrokePath(ctx, w, h, { id: "", color: strokeColor(), size: strokeSize, points: currentPoints });
+    drawStrokePath(liveCtx, w, h, { id: "", color: strokeColor(), size: strokeSize, points: currentPoints });
+  }
+}
+
+function scheduleLiveRedraw(): void {
+  if (liveCtx && liveCanvas) {
+    if (!liveRaf) liveRaf = requestAnimationFrame(paintLiveStroke);
+    return;
+  }
+  // Fallback when no overlay canvas exists in the DOM.
+  backingDirty = true;
+  flushBacking();
+  if (ctx && canvas && drawing && currentPoints.length >= 2) {
+    drawStrokePath(ctx, canvas.width, canvas.height, { id: "", color: strokeColor(), size: strokeSize, points: currentPoints });
+  }
+}
+
+function clearLiveCanvas(): void {
+  if (liveRaf) {
+    cancelAnimationFrame(liveRaf);
+    liveRaf = 0;
+  }
+  if (liveCtx && liveCanvas && liveCanvas.width > 0 && liveCanvas.height > 0) {
+    liveCtx.clearRect(0, 0, liveCanvas.width, liveCanvas.height);
   }
 }
 
@@ -211,13 +290,20 @@ function resizeCanvas(): void {
   if (!canvas) return;
   const dpr = Math.max(1, window.devicePixelRatio || 1);
   const rect = canvas.getBoundingClientRect();
+  cachedCanvasRect = rect;
   const w = Math.max(1, Math.round(rect.width * dpr));
   const h = Math.max(1, Math.round(rect.height * dpr));
   if (canvas.width !== w || canvas.height !== h) {
     canvas.width = w;
     canvas.height = h;
+    if (liveCanvas) {
+      liveCanvas.width = w;
+      liveCanvas.height = h;
+    }
+    backingDirty = true;
   }
-  redraw();
+  flushBacking();
+  if (drawing && currentPoints.length >= 2) paintLiveStroke();
 }
 
 /** Copy a Uint8Array's bytes into a standalone ArrayBuffer for postMessage.
@@ -232,9 +318,55 @@ function toArrayBuffer(u: Uint8Array): ArrayBuffer {
 
 // --- CRDT --------------------------------------------------------------------
 
+function syncCachedStrokes(ev: Y.YMapEvent<Stroke>): void {
+  if (!strokes) return;
+  let allAdd = !backingDirty;
+  const added: CachedStroke[] = [];
+  ev.changes.keys.forEach((change, key) => {
+    if (change.action === "add") {
+      const s = strokes!.get(key);
+      if (s) {
+        const entry = makeCachedStroke(key, s);
+        cachedById.set(key, entry);
+        added.push(entry);
+      }
+    } else if (change.action === "update") {
+      allAdd = false;
+      const s = strokes!.get(key);
+      if (s) cachedById.set(key, makeCachedStroke(key, s));
+    } else if (change.action === "delete") {
+      allAdd = false;
+      cachedById.delete(key);
+    }
+  });
+
+  if (allAdd && added.length > 0) {
+    if (added.length > 1) added.sort(compareCached);
+    const tail = cachedStrokes.length > 0 ? cachedStrokes[cachedStrokes.length - 1] : null;
+    if (!tail || compareCached(tail, added[0]) < 0) {
+      // Fast path: appended strictly on top — paint only the new stroke(s) in O(1).
+      for (let i = 0; i < added.length; i++) {
+        cachedStrokes.push(added[i]);
+        pendingAppends.push(added[i].stroke);
+      }
+      scheduleRedraw();
+      return;
+    }
+  }
+
+  cachedStrokes = Array.from(cachedById.values()).sort(compareCached);
+  backingDirty = true;
+  pendingAppends.length = 0;
+  scheduleRedraw();
+}
+
 function initDoc(): void {
   ydoc = new Y.Doc();
   strokes = ydoc.getMap<Stroke>("strokes");
+  cachedById.clear();
+  cachedStrokes = [];
+  pendingAppends = [];
+  backingDirty = true;
   // Only locally-originated transactions produce outbound updates; host
   // deliveries are tagged REMOTE_ORIGIN and never echo back (the host already
   // excludes the originator, but the tag makes re-echo a structural no-op).
@@ -247,7 +379,7 @@ function initDoc(): void {
     }
     emitBoardState();
   });
-  strokes.observe(() => scheduleRedraw());
+  strokes.observe((ev) => syncCachedStrokes(ev));
 }
 
 function applyRemoteUpdate(data: ArrayBuffer): void {
@@ -379,22 +511,26 @@ export function setCanSync(v: boolean): void {
 // --- pointer input -------------------------------------------------------------
 
 function strokeHit(x: number, y: number): string | null {
-  if (!strokes) return null;
-  // Iterate newest-last; a tie goes to the most recently added stroke.
-  let hit: string | null = null;
-  for (const [id, s] of strokes.entries()) {
-    const pts = s.points;
+  // Iterate topmost-first (reverse paint order); skip strokes whose AABB
+  // expanded by the hit radius does not contain (x, y), returning on first hit.
+  for (let idx = cachedStrokes.length - 1; idx >= 0; idx--) {
+    const entry = cachedStrokes[idx];
+    const s = entry.stroke;
     const r = Math.max(ERASE_HIT_RADIUS, (s.size / COORD_SCALE) * 0.8);
+    if (x < entry.minX - r || x > entry.maxX + r || y < entry.minY - r || y > entry.maxY + r) {
+      continue;
+    }
+    const pts = s.points;
+    const r2 = r * r;
     for (let i = 0; i < pts.length; i += 2) {
       const dx = pts[i] - x;
       const dy = pts[i + 1] - y;
-      if (dx * dx + dy * dy <= r * r) {
-        hit = id;
-        break;
+      if (dx * dx + dy * dy <= r2) {
+        return entry.id;
       }
     }
   }
-  return hit;
+  return null;
 }
 
 function eraseAt(x: number, y: number): void {
@@ -407,6 +543,7 @@ function eraseAt(x: number, y: number): void {
 
 function onPointerDown(e: PointerEvent): void {
   if (!canvas) return;
+  cachedCanvasRect = canvas.getBoundingClientRect();
   canvas.setPointerCapture(e.pointerId);
   const { x, y } = toCanvasSpace(e.clientX, e.clientY);
   sendPresence(x, y, true, true);
@@ -417,7 +554,7 @@ function onPointerDown(e: PointerEvent): void {
   }
   drawing = true;
   currentPoints = [x, y];
-  redraw();
+  scheduleLiveRedraw();
 }
 
 function onPointerMove(e: PointerEvent): void {
@@ -436,29 +573,33 @@ function onPointerMove(e: PointerEvent): void {
     if (dx * dx + dy * dy < (0.6 / COORD_SCALE) ** 2) return;
   }
   currentPoints.push(x, y);
-  redraw();
+  scheduleLiveRedraw();
 }
 
 function onPointerUp(e: PointerEvent): void {
-  if (drawing && strokes && currentPoints.length >= 2 && ydoc) {
+  const hadStroke = drawing && strokes && currentPoints.length >= 2 && ydoc;
+  const committedPoints = hadStroke ? currentPoints.slice() : null;
+  drawing = false;
+  erasing = false;
+  currentPoints = [];
+  clearLiveCanvas();
+  if (hadStroke && strokes && ydoc && committedPoints) {
     const id = `s-${pid || "local"}-${ydoc.clientID.toString(36)}-${Date.now().toString(36)}-${Math.floor(Math.random() * 1e6).toString(36)}`;
     const committed: Stroke = {
       id,
       color: strokeColor(), // host-assigned participant colour once identity lands
       size: strokeSize,
-      points: currentPoints.slice(),
+      points: committedPoints,
     };
     ydoc.transact(() => {
       strokes!.set(id, committed);
     });
+    // Flush backing canvas immediately so committed pixels are visible on #wb-canvas right away.
+    flushBacking();
   }
-  drawing = false;
-  erasing = false;
-  currentPoints = [];
   if (canvas && canvas.hasPointerCapture(e.pointerId)) canvas.releasePointerCapture(e.pointerId);
   const { x, y } = toCanvasSpace(e.clientX, e.clientY);
   sendPresence(x, y, false, true);
-  scheduleRedraw();
 }
 
 function onPointerLeave(_e: PointerEvent): void {
@@ -517,6 +658,7 @@ function bindToolbar(): void {
  *  re-renders token-agnostically — strokes carry their own colors). */
 export function mountBoard(): void {
   canvas = document.getElementById("wb-canvas") as HTMLCanvasElement | null;
+  liveCanvas = document.getElementById("wb-live") as HTMLCanvasElement | null;
   cursorsEl = document.getElementById("wb-cursors");
   statusEl = document.getElementById("wb-status");
   swatchEl = document.getElementById("wb-participant-swatch");
@@ -524,6 +666,7 @@ export function mountBoard(): void {
   if (!canvas) return;
   ctx = canvas.getContext("2d");
   if (!ctx) return;
+  liveCtx = liveCanvas ? liveCanvas.getContext("2d") : null;
 
   initDoc();
 
@@ -568,7 +711,9 @@ export function handlePresenceApply(params: unknown): void {
 /** Teardown (protocol v1): drop listeners and timers, ack. */
 export function teardownBoard(): void {
   window.clearInterval(presenceTimer);
+  clearLiveCanvas();
   resizeObserver?.disconnect();
+  cachedCanvasRect = null;
   remoteCursors.forEach((c) => c.el.remove());
   remoteCursors.clear();
 }

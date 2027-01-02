@@ -275,6 +275,7 @@
   host.register("imageedit", {
     manifest: {
       entry:        EDITOR_HTML_URL,
+      cached:       /\.[0-9a-f]+\.html$/.test(EDITOR_HTML_URL),
       isolation:    "sandbox-iframe-opaque",
       sandbox:      ["allow-scripts"],
       capabilities: capabilities(),

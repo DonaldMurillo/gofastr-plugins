@@ -118,6 +118,20 @@ test("the schema sidebar tracks DDL, not just the seed", async ({ page }) => {
   await expect(tables, "dropping one table must not blank the rest").toContainText("plugins");
 });
 
+test("the schema sidebar follows a rollback that is replaced by another table", async ({ page }) => {
+  await ready(page);
+  const tables = frame(page).locator(".sqlnb-tables");
+
+  await run(page, "BEGIN; CREATE TABLE draft (id INTEGER)");
+  await expect(tables).toContainText("draft");
+
+  // One CREATE before and one after the ROLLBACK: PRAGMA schema_version ends on
+  // the same number both times, so it cannot tell these two schemas apart.
+  await run(page, "ROLLBACK; CREATE TABLE final (id INTEGER)");
+  await expect(tables).toContainText("final");
+  await expect(tables).not.toContainText("draft");
+});
+
 test("the frame is sealed: opaque origin, and the tier grants only wasm", async ({ page, request, baseURL }) => {
   await ready(page);
 
@@ -167,7 +181,7 @@ test("a failed engine fetch degrades honestly and does not brick the mount", asy
   // The engine's only road into the frame is the host adapter's fetch, since
   // connect-src 'none' means the frame cannot get it itself. Block it.
   let blocked = true;
-  await page.route("**/sql-wasm.wasm", (r) => (blocked ? r.abort() : r.continue()));
+  await page.route(/\/sql-wasm(?:\.[0-9a-f]+)?\.wasm$/, (r) => (blocked ? r.abort() : r.continue()));
   await page.goto("/sqlnotebook");
 
   await expect
@@ -203,7 +217,7 @@ test("the frame issues zero network requests while running a query", async ({ pa
   const framed: string[] = [];
   page.on("request", (r) => {
     const f = r.frame();
-    if (f && f !== page.mainFrame() && f.url().includes("frame.html")) framed.push(r.url());
+    if (f && f !== page.mainFrame() && /frame(?:\.[0-9a-f]+)?\.html/.test(f.url())) framed.push(r.url());
   });
 
   await ready(page);

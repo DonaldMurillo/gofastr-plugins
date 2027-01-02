@@ -237,6 +237,7 @@
   host.register("pdf", {
     manifest: {
       entry:        VIEWER_HTML_URL,
+      cached:       /\.[0-9a-f]+\.html$/.test(VIEWER_HTML_URL),
       isolation:    "sandbox-iframe-opaque",
       sandbox:      ["allow-scripts"],
       capabilities: capabilities(),

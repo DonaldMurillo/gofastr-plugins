@@ -408,13 +408,13 @@ func TestAdapterExposesDemoSurface(t *testing.T) {
 	if !strings.Contains(js, "GRAYSCALE LUMINANCE") {
 		t.Error("adapter.js lost the grayscale-not-RGBA contract comment")
 	}
-	// The registered entry must be the route the Go side actually serves.
-	u, err := url.Parse(FrameHTMLURL)
+	// The registered entry must be the composed cached frame the Go side serves.
+	u, err := url.Parse(composeFrame().url)
 	if err != nil {
 		t.Fatalf("parse entry: %v", err)
 	}
 	if !strings.Contains(js, `"`+u.Path+`"`) {
-		t.Errorf("adapter.js does not reference the served entry %q", u.Path)
+		t.Errorf("adapter.js does not reference the served cached entry %q", u.Path)
 	}
 }
 

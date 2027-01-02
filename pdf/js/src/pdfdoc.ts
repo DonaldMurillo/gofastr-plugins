@@ -42,21 +42,55 @@ export class PdfModel {
   readonly pdf: PDFDocumentProxy;
   readonly pageCount: number;
   private readonly pages: Array<PDFPageProxy | null>;
+  private readonly pendingPages: Array<Promise<PDFPageProxy> | null>;
 
   constructor(pdf: PDFDocumentProxy) {
     this.pdf = pdf;
     this.pageCount = pdf.numPages;
     this.pages = new Array(pdf.numPages).fill(null);
+    this.pendingPages = new Array(pdf.numPages).fill(null);
   }
 
-  // Load all page proxies incrementally, yielding to the event loop between
-  // pages so a large document never freezes the main thread (no workers are
-  // available under the framed CSP). onProgress(i, n) drives the loading UI.
-  async loadAllPages(onProgress: (loaded: number, total: number) => void): Promise<void> {
+  // Fetch and cache one page proxy on demand (0-based index). Concurrent
+  // callers for the same page share a single pdf.getPage() call.
+  ensurePage(i: number): Promise<PDFPageProxy> {
+    if (i < 0 || i >= this.pageCount) {
+      return Promise.reject(new RangeError("page index out of range: " + i));
+    }
+    const existing = this.pages[i];
+    if (existing) return Promise.resolve(existing);
+    const pending = this.pendingPages[i];
+    if (pending) return pending;
+    const p = this.pdf.getPage(i + 1).then(
+      (page) => {
+        this.pages[i] = page;
+        this.pendingPages[i] = null;
+        return page;
+      },
+      (err) => {
+        this.pendingPages[i] = null;
+        throw err;
+      }
+    );
+    this.pendingPages[i] = p;
+    return p;
+  }
+
+  // Load any remaining page proxies in 12ms time-sliced chunks so the main
+  // thread stays responsive without paying the 4ms per-page timer clamp.
+  async loadAllPages(onProgress?: (loaded: number, total: number) => void, onPageLoaded?: (i: number) => void): Promise<void> {
+    let sliceStart = performance.now();
     for (let i = 0; i < this.pageCount; i++) {
-      this.pages[i] = await this.pdf.getPage(i + 1);
-      onProgress(i + 1, this.pageCount);
-      if (i + 1 < this.pageCount) await new Promise<void>((r) => setTimeout(r, 0));
+      const wasLoaded = this.pages[i] !== null;
+      if (!wasLoaded) {
+        await this.ensurePage(i);
+        onPageLoaded?.(i);
+      }
+      onProgress?.(i + 1, this.pageCount);
+      if (i + 1 < this.pageCount && performance.now() - sliceStart > 12) {
+        await new Promise<void>((r) => setTimeout(r, 0));
+        sliceStart = performance.now();
+      }
     }
   }
 
@@ -67,15 +101,15 @@ export class PdfModel {
   // Effective rotation combining the page's inherent rotation and the user's
   // view-only rotation, normalized to [0,360).
   effectiveRotation(i: number, userRotation: number): number {
-    const p = this.pages[i];
+    const p = this.pages[i] ?? this.pages[0];
     const r = p ? p.rotate : 0;
     return (((r + userRotation) % 360) + 360) % 360;
   }
 
-  // Display geometry at scale + userRotation. getViewport already folds
-  // rotation into width/height, so callers get the rotated CSS box directly.
+  // Display geometry at scale + userRotation. For not-yet-loaded pages, uses
+  // Page 1's viewport dimensions as an immediate estimate until the page loads.
   geom(i: number, scale: number, userRotation: number): PageGeom {
-    const p = this.pages[i];
+    const p = this.pages[i] ?? this.pages[0];
     if (!p) return { pageNumber: i + 1, cssW: 0, cssH: 0, rotation: 0 };
     const rotation = this.effectiveRotation(i, userRotation);
     const vp = p.getViewport({ scale, rotation });
@@ -83,7 +117,7 @@ export class PdfModel {
   }
 
   viewportFor(i: number, scale: number, userRotation: number): PageViewport {
-    const p = this.pages[i];
+    const p = this.pages[i] ?? this.pages[0];
     if (!p) throw new Error("page " + (i + 1) + " not loaded");
     return p.getViewport({ scale, rotation: this.effectiveRotation(i, userRotation) });
   }

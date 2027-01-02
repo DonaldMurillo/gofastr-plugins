@@ -434,6 +434,27 @@ test("pause freezes rendering and delivery; resume catches up on the same mount,
   expect(errors, errors.join("\n")).toEqual([]);
 });
 
+test("pause still works after the page comes back from the back/forward cache", async ({ page }) => {
+  await ready(page);
+  await awaitCalmRegime(page);
+  // Headless engines rarely keep a page in the cache, so send its events.
+  await page.evaluate(() => {
+    window.dispatchEvent(new PageTransitionEvent("pagehide", { persisted: true }));
+    window.dispatchEvent(new PageTransitionEvent("pageshow", { persisted: true }));
+  });
+  const before = (await frameState(page)).delivered;
+  await expect.poll(async () => (await frameState(page)).delivered).toBeGreaterThan(before);
+
+  await page.click("#ls-btn-pause");
+  await page.waitForTimeout(300);
+  const paused = (await frameState(page)).delivered;
+  await page.waitForTimeout(1500);
+  expect((await frameState(page)).delivered).toBe(paused);
+
+  await page.click("#ls-btn-pause");
+  await expect.poll(async () => (await frameState(page)).delivered).toBeGreaterThan(paused);
+});
+
 // ─── 4. search reaches scrollback that left the viewport ───────────────────
 
 test("search finds a line that scrolled out of the viewport but is still in scrollback", async ({ page }) => {

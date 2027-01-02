@@ -311,3 +311,24 @@ func TestRenderCodeBlockUnknownLangPlain(t *testing.T) {
 	mustContain(t, out, `class="language-x"`, "a &lt; b &amp; c")
 	mustNotContain(t, out, `<span class="hl-`)
 }
+
+func BenchmarkRenderCodeBlockHighlight(b *testing.B) {
+	snippet := "func handleRequest(ctx context.Context, w http.ResponseWriter, r *http.Request) error {\n" +
+		"\t// Check auth & escape <script>\"x\"</script>\n" +
+		"\tfor i := 0; i < 42; i++ {\n" +
+		"\t\tif v := computeScore(i, \"alpha\"); v > 0x10 {\n" +
+		"\t\t\treturn fmt.Errorf(\"score %d >= limit\", v)\n" +
+		"\t\t}\n" +
+		"\t}\n" +
+		"\treturn nil\n" +
+		"}\n"
+	largeCode := strings.Repeat(snippet, 40) // ~11 KB Go source
+	d := doc(node("code_block", map[string]any{"language": "go"}, text(largeCode)))
+	b.ReportAllocs()
+	b.ResetTimer()
+	for b.Loop() {
+		if len(Render(d)) == 0 {
+			b.Fatal("empty HTML")
+		}
+	}
+}

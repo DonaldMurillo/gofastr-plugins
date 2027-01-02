@@ -1100,9 +1100,10 @@ func TestAdapterExposesDemoSurface(t *testing.T) {
 	if !strings.Contains(js, "myGen !== gen") {
 		t.Error("adapter.js lost its superseded-generation guard")
 	}
-	// The registered entry must be the route the Go side actually serves.
-	if !strings.Contains(js, `"`+FrameHTMLURL+`"`) {
-		t.Errorf("adapter.js does not reference the served entry %q", FrameHTMLURL)
+	// The registered entry must be the composed cached frame the Go side serves.
+	frameURL := composeFrame().url
+	if !strings.Contains(js, `"`+frameURL+`"`) {
+		t.Errorf("adapter.js does not reference the served cached entry %q", frameURL)
 	}
 	if !strings.Contains(js, `"`+SchemaVersion+`"`) {
 		t.Errorf("adapter.js does not reference the schema version %q", SchemaVersion)

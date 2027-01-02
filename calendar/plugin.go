@@ -258,14 +258,16 @@ func (p *Plugin) Init(app *framework.App) error {
 	// and the fixed framedCSP (connect-src 'none', sandbox allow-scripts)
 	// to exactly these — the frame can never fetch anything, which is why
 	// every occurrence crosses the bridge.
-	srv := pluginhost.NewAssetServer(framedAssets(), RoutePrefix, []pluginhost.AssetSpec{
-		{Name: "app.html", ContentType: "text/html; charset=utf-8", Framed: true},
-		{Name: "app.js", ContentType: "text/javascript; charset=utf-8", Framed: true},
-		{Name: "app.css", ContentType: "text/css; charset=utf-8", Framed: true},
-	})
+	frame := composeFrame()
+	srv := pluginhost.NewAssetServer(nil, RoutePrefix, nil)
+	srv.AddBytes(frame.url, "text/html; charset=utf-8", true, frame.html,
+		pluginhost.WithInlineScript(frame.script), pluginhost.WithCache(pluginhost.CachePublicImmutable))
+	srv.AddBytes(AppHTMLURL, "text/html; charset=utf-8", true, frame.rawHTML)
+	srv.AddBytes(AppJSURL, "text/javascript; charset=utf-8", true, frame.rawJS)
+	srv.AddBytes(AppCSSURL, "text/css; charset=utf-8", true, frame.rawCSS)
 	// Host-page (non-framed) script: the adapter. No config.js — there are
 	// no handler-gated optional capabilities to publish.
-	srv.AddBytes(AdapterScriptURL, "text/javascript; charset=utf-8", false, adapterJSBytes)
+	srv.AddBytes(AdapterScriptURL, "text/javascript; charset=utf-8", false, frame.adapter)
 	srv.Register(rt)
 
 	// RPC routes. Each gates on its capability; see handlers.go for the

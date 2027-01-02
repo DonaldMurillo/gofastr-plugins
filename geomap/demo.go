@@ -89,6 +89,7 @@ func (p *Plugin) renderDemo(r *http.Request) render.HTML {
 			`</button>`)
 	}
 
+	a := hashedAssets()
 	mount := p.Mount(MountConfig{DocID: defaultDocID, Doc: docJSON})
 	return render.HTML(strings.NewReplacer(
 		"{{TOKENS}}", tokens,
@@ -97,8 +98,8 @@ func (p *Plugin) renderDemo(r *http.Request) render.HTML {
 		"{{CARDS}}", cardsStr.String(),
 		"{{PLACES}}", string(placesJSONBytes),
 		"{{MOUNT}}", string(mount),
-		"{{MAP_CSS}}", MapCSSURL,
-		"{{MAP_JS}}", MapJSURL,
+		"{{MAP_CSS}}", a.cssURL,
+		"{{MAP_JS}}", a.jsURL,
 	).Replace(demoPage))
 }
 

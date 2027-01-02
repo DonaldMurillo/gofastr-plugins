@@ -319,3 +319,49 @@ var _ render.HTML
 
 func infValue() float64 { return 1 / zero() }
 func zero() float64     { return 0 }
+
+func benchMultiSeriesSpec(b *testing.B, chartType string, numSeries, ptsPerSeries int) Spec {
+	b.Helper()
+	series := make([]Series, numSeries)
+	for s := range numSeries {
+		p := make([]Point, ptsPerSeries)
+		for i := range ptsPerSeries {
+			x := float64(i)
+			y := float64((i*7+s*13)%100) + 0.5
+			p[i] = Point{X: &x, Y: &y}
+		}
+		series[s] = Series{Name: "s" + string(rune('a'+s)), Points: p}
+	}
+	spec, err := Normalize(Spec{
+		Type:   chartType,
+		Title:  "Benchmark 10k",
+		Axes:   Axes{X: Axis{Label: "x"}, Y: Axis{Label: "y"}},
+		Series: series,
+	})
+	if err != nil {
+		b.Fatalf("Normalize: %v", err)
+	}
+	return spec
+}
+
+func BenchmarkRenderBar10kMultiSeries(b *testing.B) {
+	spec := benchMultiSeriesSpec(b, TypeBar, MaxSeries, MaxPoints/MaxSeries)
+	b.ReportAllocs()
+	b.ResetTimer()
+	for b.Loop() {
+		if len(Render(spec)) == 0 {
+			b.Fatal("empty SVG")
+		}
+	}
+}
+
+func BenchmarkRenderLine10kMultiSeries(b *testing.B) {
+	spec := benchMultiSeriesSpec(b, TypeLine, 10, 1000)
+	b.ReportAllocs()
+	b.ResetTimer()
+	for b.Loop() {
+		if len(Render(spec)) == 0 {
+			b.Fatal("empty SVG")
+		}
+	}
+}

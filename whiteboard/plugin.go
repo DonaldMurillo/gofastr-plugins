@@ -268,14 +268,16 @@ func (p *Plugin) Init(app *framework.App) error {
 	// the fixed framedCSP (connect-src 'none', sandbox allow-scripts) to
 	// exactly these — the frame can never open a connection, which is the
 	// structural reason every update crosses the bridge.
-	srv := pluginhost.NewAssetServer(framedAssets(), RoutePrefix, []pluginhost.AssetSpec{
-		{Name: "board.html", ContentType: "text/html; charset=utf-8", Framed: true},
-		{Name: "board.js", ContentType: "text/javascript; charset=utf-8", Framed: true},
-		{Name: "board.css", ContentType: "text/css; charset=utf-8", Framed: true},
-	})
+	frame := composeFrame()
+	srv := pluginhost.NewAssetServer(nil, RoutePrefix, nil)
+	srv.AddBytes(frame.url, "text/html; charset=utf-8", true, frame.html,
+		pluginhost.WithInlineScript(frame.script), pluginhost.WithCache(pluginhost.CachePublicImmutable))
+	srv.AddBytes(BoardHTMLURL, "text/html; charset=utf-8", true, frame.rawHTML)
+	srv.AddBytes(BoardJSURL, "text/javascript; charset=utf-8", true, frame.rawJS)
+	srv.AddBytes(BoardCSSURL, "text/css; charset=utf-8", true, frame.rawCSS)
 	// Host-page (non-framed) scripts: this instance's config.js (publishes
 	// whether the hub was wired) and the adapter (relays bridge ↔ room).
-	srv.AddBytes(AdapterScriptURL, "text/javascript; charset=utf-8", false, adapterJSBytes)
+	srv.AddBytes(AdapterScriptURL, "text/javascript; charset=utf-8", false, frame.adapter)
 	srv.AddBytes(ConfigScriptURL, "text/javascript; charset=utf-8", false, p.configScriptBytes())
 	srv.Register(rt)
 

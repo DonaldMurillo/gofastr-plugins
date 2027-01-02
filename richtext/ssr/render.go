@@ -115,32 +115,69 @@ func renderCodeBlock(node map[string]any) render.HTML {
 	// into highlighted spans (falling back to a single escaped run for plain /
 	// unsupported languages). Highlighting mirrors the editor decorations so the
 	// read view and the live editor look the same.
-	return render.Tag("pre", nil, render.Tag("code", attrs, highlightHTML(codeBlockText(node), lang)...))
+	return render.Tag("pre", nil, render.Tag("code", attrs, highlightHTML(codeBlockText(node), lang)))
 }
 
 // highlightHTML splits code into escaped default runs interleaved with
 // <span class="hl-<type>"> token runs, using the shared tokenizer. Every run —
-// token or default — is escaped via render.Text, so the output is injection-safe
-// regardless of the code's content. Unknown/plain languages yield one escaped
-// text node (identical to the pre-highlighting behaviour).
-func highlightHTML(code, lang string) []render.HTML {
+// token or default — is HTML-escaped directly into a single pre-grown builder,
+// so the output is injection-safe regardless of the code's content without
+// per-token map/Tag allocations. Unknown/plain languages yield one escaped text
+// node (identical to the pre-highlighting behaviour).
+func highlightHTML(code, lang string) render.HTML {
 	toks := highlightCode(code, lang)
 	if len(toks) == 0 {
-		return []render.HTML{render.Text(code)}
+		return render.Text(code)
 	}
-	out := make([]render.HTML, 0, len(toks)*2+1)
+	var b strings.Builder
+	b.Grow(len(code) + len(toks)*32)
 	pos := 0
 	for _, t := range toks {
 		if t.From > pos {
-			out = append(out, render.Text(code[pos:t.From]))
+			writeEscapedHTML(&b, code[pos:t.From])
 		}
-		out = append(out, render.Tag("span", map[string]string{"class": "hl-" + string(t.Type)}, render.Text(code[t.From:t.To])))
+		b.WriteString(`<span class="hl-`)
+		b.WriteString(string(t.Type))
+		b.WriteString(`">`)
+		writeEscapedHTML(&b, code[t.From:t.To])
+		b.WriteString(`</span>`)
 		pos = t.To
 	}
 	if pos < len(code) {
-		out = append(out, render.Text(code[pos:]))
+		writeEscapedHTML(&b, code[pos:])
 	}
-	return out
+	return render.HTML(b.String())
+}
+
+// writeEscapedHTML appends s to b replacing &, <, >, " and ' with the exact
+// same HTML entities as render.Escape, without intermediate allocations.
+func writeEscapedHTML(b *strings.Builder, s string) {
+	last := 0
+	for i := 0; i < len(s); i++ {
+		var esc string
+		switch s[i] {
+		case '&':
+			esc = "&amp;"
+		case '<':
+			esc = "&lt;"
+		case '>':
+			esc = "&gt;"
+		case '"':
+			esc = "&quot;"
+		case '\'':
+			esc = "&#39;"
+		default:
+			continue
+		}
+		if i > last {
+			b.WriteString(s[last:i])
+		}
+		b.WriteString(esc)
+		last = i + 1
+	}
+	if last < len(s) {
+		b.WriteString(s[last:])
+	}
 }
 
 func renderListItems(items []any) []render.HTML {

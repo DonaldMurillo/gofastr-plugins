@@ -63,8 +63,16 @@ export class SearchController {
 
   private async runIndex(onProgress?: (loaded: number, total: number) => void): Promise<void> {
     this.pageText = new Array(this.model.pageCount).fill("");
+    let sliceStart = performance.now();
     for (let i = 0; i < this.model.pageCount; i++) {
-      const p = this.model.getPage(i);
+      let p = this.model.getPage(i);
+      if (!p) {
+        try {
+          p = await this.model.ensurePage(i);
+        } catch {
+          p = null;
+        }
+      }
       if (p) {
         try {
           const tc = (await p.getTextContent()) as unknown as PdfTextContent;
@@ -75,11 +83,15 @@ export class SearchController {
       }
       this.indexed = i + 1;
       onProgress?.(i + 1, this.model.pageCount);
-      this.emit();
-      if (i + 1 < this.model.pageCount) await new Promise<void>((r) => setTimeout(r, 0));
+      if (i + 1 < this.model.pageCount && performance.now() - sliceStart > 12) {
+        this.emit();
+        await new Promise<void>((r) => setTimeout(r, 0));
+        sliceStart = performance.now();
+      }
     }
     this.indexedOnce = true;
     this.indexPromise = null;
+    this.emit();
   }
 
   async search(query: string, opts: { caseSensitive?: boolean; wholeWord?: boolean }): Promise<void> {

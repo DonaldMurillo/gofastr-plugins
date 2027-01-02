@@ -22,6 +22,11 @@ const (
 	BrokerScriptURL        = pluginhost.BrokerScriptURL
 	BrokerRouteMethod      = pluginhost.BrokerRouteMethod
 	HostRequirementPrefix  = pluginhost.HostRequirementPrefix
+
+	CacheDefault           = pluginhost.CacheDefault
+	CachePublicImmutable   = pluginhost.CachePublicImmutable
+	CachePrivateRevalidate = pluginhost.CachePrivateRevalidate
+	CachePrivateNoStore    = pluginhost.CachePrivateNoStore
 )
 
 // Manifest + registration types.
@@ -31,6 +36,9 @@ type (
 	BrokerRegistration = pluginhost.BrokerRegistration
 	AssetSpec          = pluginhost.AssetSpec
 	AssetServer        = pluginhost.AssetServer
+	AssetOption        = pluginhost.AssetOption
+	CacheProfile       = pluginhost.CacheProfile
+	WorkerCSP          = pluginhost.WorkerCSP
 	Attribute          = pluginhost.Attribute
 	Field              = pluginhost.Field
 	MountConfig        = pluginhost.MountConfig
@@ -41,6 +49,9 @@ var (
 	RegisterBrokerRoute   = pluginhost.RegisterBrokerRoute
 	UIHostOption          = pluginhost.UIHostOption
 	NewAssetServer        = pluginhost.NewAssetServer
+	WithCache             = pluginhost.WithCache
+	WithInlineScript      = pluginhost.WithInlineScript
+	WithWorkerCSP         = pluginhost.WithWorkerCSP
 	MountMarker           = pluginhost.MountMarker
 	Allow                 = pluginhost.Allow
 	Guard                 = pluginhost.Guard

@@ -332,10 +332,9 @@ function viewport(): { w: number; h: number } {
   };
 }
 
-function chooseSide(rect: TargetRect, hint: Placement): Side {
+function chooseSide(rect: TargetRect, hint: Placement, vp: { w: number; h: number } = viewport()): Side {
   if (hint !== "auto") return hint;
   // "auto": pick the side with the most room, preferring bottom > top > right > left.
-  const vp = viewport();
   const room: Record<Side, number> = {
     bottom: vp.h - (rect.top + rect.height),
     top: rect.top,
@@ -358,8 +357,8 @@ function computeBubblePosition(
   rect: TargetRect,
   side: Side,
   bubbleSize: { w: number; h: number },
+  vp: { w: number; h: number } = viewport(),
 ): { top: number; left: number } {
-  const vp = viewport();
   const centeredLeft = rect.left + rect.width / 2 - bubbleSize.w / 2;
   const centeredTop = rect.top + rect.height / 2 - bubbleSize.h / 2;
   let top: number;
@@ -411,6 +410,7 @@ class TourSession {
   private readonly resolvers: { promise: Promise<void>; resolve: () => void };
   private readonly onScrollResize: () => void;
   private readonly onKey: (e: KeyboardEvent) => void;
+  private positionRaf = 0;
 
   constructor(id: string | undefined, steps: readonly Step[], opts: ResolvedOptions) {
     this.id = id;
@@ -491,7 +491,13 @@ class TourSession {
 
     this.resolvers = Promise.withResolvers<void>();
 
-    this.onScrollResize = () => this.position();
+    this.onScrollResize = () => {
+      if (this.positionRaf) return;
+      this.positionRaf = requestAnimationFrame(() => {
+        this.positionRaf = 0;
+        this.position();
+      });
+    };
     this.onKey = (e) => this.handleKey(e);
 
     this.skipBtn.addEventListener("click", () => this.finish("skip"));
@@ -596,29 +602,36 @@ class TourSession {
   private position(): void {
     const step = this.steps[this.index];
     if (!step) return;
+    // Phase 1: all DOM reads up front (single getBoundingClientRect per element, zero forced reflow).
     const vp = viewport();
     const matched = resolveTarget(step);
-    // Cutout hugs the target; if no match, place a centered placeholder rect.
-    const rect: TargetRect = matched instanceof HTMLElement
-      ? { top: matched.getBoundingClientRect().top,
-          left: matched.getBoundingClientRect().left,
-          width: matched.getBoundingClientRect().width,
-          height: matched.getBoundingClientRect().height }
-      : { top: vp.h / 2 - 24, left: vp.w / 2 - 100, width: 200, height: 48 };
+    const mr = matched instanceof HTMLElement ? matched.getBoundingClientRect() : null;
+    const bubbleRect = this.bubble.getBoundingClientRect();
 
+    // Phase 2: pure geometry math in JS.
+    // Cutout hugs the target; if no match, place a centered placeholder rect.
+    const rect: TargetRect = mr
+      ? { top: mr.top, left: mr.left, width: mr.width, height: mr.height }
+      : { top: vp.h / 2 - 24, left: vp.w / 2 - 100, width: 200, height: 48 };
+    const side = chooseSide(rect, step.placement ?? "auto", vp);
+    const pos = computeBubblePosition(
+      rect,
+      side,
+      {
+        w: Math.min(BUBBLE_MAX_W, bubbleRect.width || BUBBLE_MAX_W),
+        h: bubbleRect.height || 160,
+      },
+      vp,
+    );
+
+    // Phase 3: all DOM writes in one pass.
     this.cutout.style.top = `${rect.top}px`;
     this.cutout.style.left = `${rect.left}px`;
     this.cutout.style.width = `${rect.width}px`;
     this.cutout.style.height = `${rect.height}px`;
 
-    positionScrim(this.scrim, rect);
+    positionScrim(this.scrim, rect, vp);
 
-    const bubbleRect = this.bubble.getBoundingClientRect();
-    const side = chooseSide(rect, step.placement ?? "auto");
-    const pos = computeBubblePosition(rect, side, {
-      w: Math.min(BUBBLE_MAX_W, bubbleRect.width || BUBBLE_MAX_W),
-      h: bubbleRect.height || 160,
-    });
     this.bubble.style.top = `${pos.top}px`;
     this.bubble.style.left = `${pos.left}px`;
   }
@@ -700,6 +713,10 @@ class TourSession {
   }
 
   private teardown(): void {
+    if (this.positionRaf) {
+      cancelAnimationFrame(this.positionRaf);
+      this.positionRaf = 0;
+    }
     window.removeEventListener("keydown", this.onKey, true);
     window.removeEventListener("resize", this.onScrollResize);
     window.removeEventListener("scroll", this.onScrollResize, { capture: true } as EventListenerOptions);
@@ -712,8 +729,7 @@ class TourSession {
 // positionScrim lays out 4 child divs inside `scrim` covering the viewport
 // EXCEPT for the cutout rect. Each child has class `gofastr-tour-dim-{side}`
 // and is sized here on every reposition.
-function positionScrim(scrim: HTMLElement, rect: TargetRect): void {
-  const vp = viewport();
+function positionScrim(scrim: HTMLElement, rect: TargetRect, vp: { w: number; h: number } = viewport()): void {
   const parts = ["top", "bottom", "left", "right"] as const;
   type Part = typeof parts[number];
   const dims: Record<Part, { top: number; left: number; width: number; height: number }> = {

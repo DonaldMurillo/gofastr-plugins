@@ -202,6 +202,7 @@ func (p *Plugin) renderTrustedDemo(r *http.Request) render.HTML {
 	docJSON = strings.ReplaceAll(docJSON, "</", `<\/`)
 	// Placeholder splice AFTER formatting for the "%"-bearing shell CSS
 	// (see renderDemo).
-	page := fmt.Sprintf(trustedDemoPage, schemeFromCookie(r), tokens, ScopedCSSURL, SaveURL, docID, Version, docJSON, InlineJSURL)
+	frame := composeFrame()
+	page := fmt.Sprintf(trustedDemoPage, schemeFromCookie(r), tokens, frame.scopedCSSURL, SaveURL, docID, Version, docJSON, frame.inlineJSURL)
 	return render.HTML(strings.Replace(page, "{{SHELL_CSS}}", demoShellCSS, 1))
 }

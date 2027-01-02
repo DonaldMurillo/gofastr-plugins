@@ -322,15 +322,30 @@ func TestDemoPageLoadsRuntime(t *testing.T) {
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("demo status=%d", resp.StatusCode)
 	}
+	a := hashedAssets()
 	for _, want := range []string{
 		"--color-",                   // bridged theme tokens
-		`<script src="` + TourJSURL,  // runtime script
+		`<script src="` + a.jsURL,    // runtime script (immutable)
 		`data-color-scheme="light"`,  // deterministic default scheme
 		`id="demo-title"`,            // demo tour target element
 		`window.gofastrTour.autoRun`, // demo trigger
 	} {
 		if !strings.Contains(page, want) {
 			t.Errorf("demo page missing %q", want)
+		}
+	}
+	for _, path := range []string{a.jsURL, a.cssURL} {
+		r, err := http.Get(srv.URL + path)
+		if err != nil {
+			t.Fatalf("GET %s: %v", path, err)
+		}
+		b, _ := io.ReadAll(r.Body)
+		r.Body.Close()
+		if r.StatusCode != http.StatusOK || !strings.Contains(r.Header.Get("Cache-Control"), "immutable") {
+			t.Errorf("%s: status=%d Cache-Control=%q, want 200 immutable", path, r.StatusCode, r.Header.Get("Cache-Control"))
+		}
+		if path == a.jsURL && !strings.Contains(string(b), `"`+a.cssURL+`"`) {
+			t.Errorf("%s: does not reference hashed stylesheet %q", path, a.cssURL)
 		}
 	}
 }

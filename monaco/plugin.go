@@ -234,12 +234,14 @@ func (p *Plugin) DefaultConfig() EditorConfig { return p.defaultConfig }
 func (p *Plugin) Init(app *framework.App) error {
 	rt := app.Router()
 	pluginhost.RegisterBrokerRoute(rt)
-	srv := pluginhost.NewAssetServer(framedAssets(), RoutePrefix, []pluginhost.AssetSpec{
-		{Name: "editor.html", ContentType: "text/html; charset=utf-8", Framed: true},
-		{Name: "editor.js", ContentType: "text/javascript; charset=utf-8", Framed: true},
-		{Name: "editor.css", ContentType: "text/css; charset=utf-8", Framed: true},
-	})
-	srv.AddBytes(AdapterScriptURL, "text/javascript; charset=utf-8", false, adapterJSBytes)
+	frame := composeFrame()
+	srv := pluginhost.NewAssetServer(nil, RoutePrefix, nil)
+	srv.AddBytes(frame.url, "text/html; charset=utf-8", true, frame.html,
+		pluginhost.WithInlineScript(frame.script), pluginhost.WithCache(pluginhost.CachePublicImmutable))
+	srv.AddBytes(EditorHTMLURL, "text/html; charset=utf-8", true, frame.rawHTML)
+	srv.AddBytes(EditorJSURL, "text/javascript; charset=utf-8", true, frame.rawJS)
+	srv.AddBytes(EditorCSSURL, "text/css; charset=utf-8", true, frame.rawCSS)
+	srv.AddBytes(AdapterScriptURL, "text/javascript; charset=utf-8", false, frame.adapter)
 	srv.AddBytes(ConfigScriptURL, "text/javascript; charset=utf-8", false, p.configScriptBytes())
 	srv.Register(rt)
 	rt.Post(SaveURL, http.HandlerFunc(p.handleSave))

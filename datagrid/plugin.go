@@ -406,16 +406,18 @@ func (p *Plugin) Init(app *framework.App) error {
 	// and the fixed framedCSP (connect-src 'none', sandbox allow-scripts)
 	// to exactly these — the frame can never fetch its own rows, which is
 	// the structural reason every page crosses the bridge.
-	srv := pluginhost.NewAssetServer(framedAssets(), RoutePrefix, []pluginhost.AssetSpec{
-		{Name: "grid.html", ContentType: "text/html; charset=utf-8", Framed: true},
-		{Name: "grid.js", ContentType: "text/javascript; charset=utf-8", Framed: true},
-		{Name: "grid.css", ContentType: "text/css; charset=utf-8", Framed: true},
-	})
+	frame := composeFrame()
+	srv := pluginhost.NewAssetServer(nil, RoutePrefix, nil)
+	srv.AddBytes(frame.url, "text/html; charset=utf-8", true, frame.html,
+		pluginhost.WithInlineScript(frame.script), pluginhost.WithCache(pluginhost.CachePublicImmutable))
+	srv.AddBytes(GridHTMLURL, "text/html; charset=utf-8", true, frame.rawHTML)
+	srv.AddBytes(GridJSURL, "text/javascript; charset=utf-8", true, frame.rawJS)
+	srv.AddBytes(GridCSSURL, "text/css; charset=utf-8", true, frame.rawCSS)
 	// Host-page (non-framed) scripts: the adapter and this instance's
 	// config.js, which publishes whether the optional capabilities were
 	// wired so the adapter can merge them into the manifest capabilities
 	// it registers with the generic broker.
-	srv.AddBytes(AdapterScriptURL, "text/javascript; charset=utf-8", false, adapterJSBytes)
+	srv.AddBytes(AdapterScriptURL, "text/javascript; charset=utf-8", false, frame.adapter)
 	srv.AddBytes(ConfigScriptURL, "text/javascript; charset=utf-8", false, p.configScriptBytes())
 	srv.Register(rt)
 

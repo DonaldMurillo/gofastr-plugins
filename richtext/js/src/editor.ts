@@ -660,11 +660,18 @@ function contentExtent(): number {
   if (!root) return 0;
   const pm = root.querySelector(".ProseMirror") || root;
   let bottom = 0;
-  for (let i = 0; i < pm.children.length; i++) {
-    const r = pm.children[i].getBoundingClientRect();
-    if (r.bottom > bottom) bottom = r.bottom;
+  let lastMeasured: Element | null = null;
+  // Walk backwards from the last child: normal flow blocks are monotonically
+  // ordered, so the last non-empty child gives the content bottom in O(1).
+  for (let child = pm.lastElementChild; child; child = child.previousElementSibling) {
+    const r = child.getBoundingClientRect();
+    if (r.bottom > bottom) {
+      bottom = r.bottom;
+      lastMeasured = child;
+    }
+    if (r.height > 0) break;
   }
-  const last = pm.lastElementChild;
+  const last = lastMeasured || pm.lastElementChild;
   const pad = (parseFloat(getComputedStyle(pm).paddingBottom) || 0) + ((last && parseFloat(getComputedStyle(last).marginBottom)) || 0);
   let below = pm === root ? 0 : parseFloat(getComputedStyle(root).borderBottomWidth) || 0;
   for (let el = pm === root ? null : pm.nextElementSibling; el; el = el.nextElementSibling) {

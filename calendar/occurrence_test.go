@@ -374,6 +374,23 @@ func TestOverrideFiltersOnEffectiveDate(t *testing.T) {
 	}
 }
 
+func TestOverrideMovesRecurringInstancesIntoWindow(t *testing.T) {
+	// Recurring series starting years earlier, with one past instance moved
+	// forward into March and one future instance moved backward into March.
+	series := nyEvent("sync", "2020-01-01T09:00", "2020-01-01T09:30", &RRule{Freq: "DAILY"})
+	overrides := map[overrideKey]Override{
+		{"sync", "2026-01-15"}: {EventID: "sync", Date: "2026-01-15", Start: "2026-03-05T11:00", End: "2026-03-05T11:30"},
+		{"sync", "2026-05-20"}: {EventID: "sync", Date: "2026-05-20", Start: "2026-03-06T12:00", End: "2026-03-06T12:30"},
+	}
+	win := windowOf(t, []Event{series}, "2026-03-01", "2026-03-07", overrides)
+	if occ := findOcc(win, "sync/2026-01-15"); occ == nil || occ.StartWall != "2026-03-05T11:00" || !occ.Exception {
+		t.Errorf("forward-moved recurring override missing/wrong: %+v", occ)
+	}
+	if occ := findOcc(win, "sync/2026-05-20"); occ == nil || occ.StartWall != "2026-03-06T12:00" || !occ.Exception {
+		t.Errorf("backward-moved recurring override missing/wrong: %+v", occ)
+	}
+}
+
 // --- 7. the move tables ----------------------------------------------------------
 
 func moveReq(eventID, date string, dd, dm int) MoveRequest {
@@ -559,4 +576,55 @@ func mustDate(t *testing.T, s string) wall {
 		t.Fatalf("date %q: %v", s, err)
 	}
 	return w
+}
+
+func BenchmarkBuildOccurrencesMultiYearSeries(b *testing.B) {
+	zones := []string{
+		"America/New_York",
+		"Europe/London",
+		"Asia/Tokyo",
+		"Australia/Lord_Howe",
+		"America/Los_Angeles",
+	}
+	events := make([]Event, 0, 20)
+	for i := range 20 {
+		z := zones[i%len(zones)]
+		id := "ev-" + string(rune('a'+i))
+		switch i % 4 {
+		case 0:
+			events = append(events, Event{
+				ID: id, Title: id, Start: "2016-01-04T09:00", End: "2016-01-04T09:30", Zone: z,
+				RRule: &RRule{Freq: "DAILY", Interval: 1},
+			})
+		case 1:
+			events = append(events, Event{
+				ID: id, Title: id, Start: "2016-01-04T10:00", End: "2016-01-04T10:45", Zone: z,
+				RRule: &RRule{Freq: "WEEKLY", Interval: 1, ByDay: []string{"MO", "WE", "FR"}},
+			})
+		case 2:
+			events = append(events, Event{
+				ID: id, Title: id, Start: "2016-01-12T14:00", End: "2016-01-12T15:00", Zone: z,
+				RRule: &RRule{Freq: "MONTHLY", Interval: 1, ByDay: []string{"2TU"}},
+			})
+		default:
+			events = append(events, Event{
+				ID: id, Title: id, Start: "2016-01-29T16:00", End: "2016-01-29T17:00", Zone: z,
+				RRule: &RRule{Freq: "MONTHLY", Interval: 2, ByDay: []string{"-1FR"}, Until: "2030-12-31"},
+			})
+		}
+	}
+	from, _ := parseWallDate("2026-03-01")
+	to, _ := parseWallDate("2026-03-31")
+	overrides := map[overrideKey]Override{
+		{"ev-a", "2026-03-10"}: {EventID: "ev-a", Date: "2026-03-10", Start: "2026-03-10T11:00", End: "2026-03-10T11:30"},
+	}
+
+	b.ReportAllocs()
+	b.ResetTimer()
+	for b.Loop() {
+		win, err := buildOccurrences(events, overrides, from, to)
+		if err != nil || len(win.Occurrences) == 0 {
+			b.Fatalf("buildOccurrences failed: err=%v len=%d", err, len(win.Occurrences))
+		}
+	}
 }

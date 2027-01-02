@@ -523,3 +523,28 @@ test("clustering folds nearby pins into a counted bubble and expands on click", 
   await expect(cluster(page)).toHaveCount(0);
   await expect(marker(page)).toHaveCount(3);
 });
+
+test("a new pin does not replace a saved pin that has a generated id", async ({ page, request, baseURL }) => {
+  // Ids count up from m_1 in every session, so a saved doc already holds the
+  // ids the next session would generate. Older docs can hold the same id twice.
+  const saved = {
+    lat: 20,
+    lng: 0,
+    zoom: 2,
+    markers: [
+      { id: "m_1", lat: 30, lng: -40, label: "First" },
+      { id: "m_1", lat: 30, lng: 40, label: "Second" },
+    ],
+  };
+  await request.post(`${baseURL}${SAVE}`, { data: { docId: "demo", doc: saved, ...saved, schemaVersion: "map-v1" } });
+  await page.goto(MAP, { waitUntil: "domcontentloaded" });
+  await ready(page);
+  await expect(marker(page)).toHaveCount(2);
+
+  await clickMap(page);
+  await expect(marker(page)).toHaveCount(3);
+  await expect.poll(async () => (await doc(page)).markers.length).toBe(3);
+  const pins = (await doc(page)).markers;
+  expect(pins.map((m) => m.label).slice(0, 2)).toEqual(["First", "Second"]);
+  expect(new Set(pins.map((m) => m.id)).size).toBe(3);
+});

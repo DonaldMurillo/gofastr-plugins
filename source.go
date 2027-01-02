@@ -154,6 +154,7 @@ const ModulePath = "github.com/DonaldMurillo/gofastr-plugins"
 //go:embed sqlnotebook/js/tsconfig.json
 //go:embed sqlnotebook/js/src
 //go:embed sqlnotebook/js/frame
+//go:embed sqlnotebook/js/test
 //go:embed scanner/js/frame
 //go:embed scanner/js/scripts
 //go:embed formbuilder/*.go

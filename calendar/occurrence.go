@@ -68,24 +68,54 @@ func buildOccurrences(events []Event, overrides map[overrideKey]Override, from, 
 		}
 	}
 
-	// Transitions for the range, for the frame's markers and for wording
-	// gap/fold notes (one zone's ladder is enough for the notes: notes are
-	// per-event and re-derive their own transition below when needed).
+	// Transitions for the range, memoized per zone for both the frame's
+	// markers and per-event gap/fold notes.
 	trs := transitionsInRange(loc0, from, to)
+	trsByZone := map[string][]Transition{}
+	if zoneName != "" {
+		trsByZone[zoneName] = trs
+	}
 
-	horizon := to.addDays(maxMoveDays + 2)
+	fromStr := from.dateStr()
+	toStr := to.dateStr()
+	fromMidnight := from.atMidnight()
+	toNextDay := to.addDays(1)
+
+	type ovBounds struct {
+		earliest wall
+		latest   wall
+	}
+	var ovByEvent map[string]ovBounds
+	if len(overrides) > 0 {
+		ovByEvent = make(map[string]ovBounds, len(overrides))
+		for k := range overrides {
+			if d, err := parseWallDate(k.date); err == nil {
+				b, ok := ovByEvent[k.eventID]
+				if !ok {
+					ovByEvent[k.eventID] = ovBounds{earliest: d, latest: d}
+				} else {
+					if d.before(b.earliest) {
+						b.earliest = d
+					}
+					if d.after(b.latest) {
+						b.latest = d
+					}
+					ovByEvent[k.eventID] = b
+				}
+			}
+		}
+	}
+
 	var occs []Occurrence
 	for _, ev := range events {
-		if err := ValidateEvent(ev); err != nil {
-			return nil, err
-		}
-		loc, err := loadZone(ev.Zone)
+		loc, err := validateEventWithZone(ev)
 		if err != nil {
 			return nil, err
 		}
-		eventTrs := trs
-		if ev.Zone != zoneName {
+		eventTrs, ok := trsByZone[ev.Zone]
+		if !ok {
 			eventTrs = transitionsInRange(loc, from, to)
+			trsByZone[ev.Zone] = eventTrs
 		}
 
 		startW, err := parseWallAuto(ev.Start)
@@ -94,11 +124,13 @@ func buildOccurrences(events []Event, overrides map[overrideKey]Override, from, 
 		}
 		duration := 0
 		endW := wall{}
+		allDaySpan := 0
 		if ev.AllDay {
 			endW, err = parseWallDate(ev.End)
 			if err != nil {
 				return nil, err
 			}
+			allDaySpan = endW.daysFrom(startW)
 		} else {
 			endW, err = parseWall(ev.End)
 			if err != nil {
@@ -107,28 +139,36 @@ func buildOccurrences(events []Event, overrides map[overrideKey]Override, from, 
 			duration = endW.minutesFrom(startW)
 		}
 
+		evOvBounds, evHasOverrides := ovByEvent[ev.ID]
+
 		visit := func(instanceStart wall) bool {
-			identityDate := instanceStart.dateStr()
 			effStart, effDuration := instanceStart, duration
 			effAllDayEnd := endW
+			if ev.AllDay && ev.RRule != nil {
+				effAllDayEnd = instanceStart.addDays(allDaySpan)
+			}
+			identityDate := ""
 			exception := false
-			if ov, ok := overrides[overrideKey{ev.ID, identityDate}]; ok {
-				exception = true
-				if ov.Start != "" {
-					s, err := parseWallAuto(ov.Start)
-					if err == nil {
-						effStart = s
+			if evHasOverrides {
+				identityDate = instanceStart.dateStr()
+				if ov, ok := overrides[overrideKey{ev.ID, identityDate}]; ok {
+					exception = true
+					if ov.Start != "" {
+						s, err := parseWallAuto(ov.Start)
+						if err == nil {
+							effStart = s
+						}
 					}
-				}
-				if ov.End != "" {
-					e, err := parseWallAuto(ov.End)
-					if err == nil {
-						if ev.AllDay {
-							effAllDayEnd = e
-						} else {
-							effDuration = e.minutesFrom(effStart)
-							if effDuration < 0 {
-								effDuration = 0
+					if ov.End != "" {
+						e, err := parseWallAuto(ov.End)
+						if err == nil {
+							if ev.AllDay {
+								effAllDayEnd = e
+							} else {
+								effDuration = e.minutesFrom(effStart)
+								if effDuration < 0 {
+									effDuration = 0
+								}
 							}
 						}
 					}
@@ -138,20 +178,22 @@ func buildOccurrences(events []Event, overrides map[overrideKey]Override, from, 
 			// Effective-date window filter (timed: start date; all-day:
 			// overlaps [from, to+1) at day granularity).
 			if ev.AllDay {
-				if effAllDayEnd.before(from) || !effStart.atMidnight().before(to.addDays(1)) {
+				if effAllDayEnd.before(from) || !effStart.atMidnight().before(toNextDay) {
 					return true
 				}
 			} else {
-				d := effStart.dateStr()
-				if d < from.dateStr() || d > to.dateStr() {
+				if effStart.before(fromMidnight) || !effStart.before(toNextDay) {
 					// An event can still intersect the window when it SPANS
 					// into it (start before `from`, end after).
-					if !(effStart.before(from.atMidnight()) && effStart.addMinutes(effDuration).after(from.atMidnight())) {
+					if !(effStart.before(fromMidnight) && effStart.addMinutes(effDuration).after(fromMidnight)) {
 						return true
 					}
 				}
 			}
 
+			if identityDate == "" {
+				identityDate = instanceStart.dateStr()
+			}
 			occ, err := resolveOccurrence(ev, loc, eventTrs, effStart, effDuration, effAllDayEnd, identityDate, exception)
 			if err != nil {
 				return true // a definition error surfaced by ValidateEvent already
@@ -161,7 +203,18 @@ func buildOccurrences(events []Event, overrides map[overrideKey]Override, from, 
 		}
 
 		if ev.RRule != nil {
-			if _, err := enumSeries(ev, horizon, visit); err != nil {
+			spanPad := max(2, allDaySpan, duration/(24*60)+2)
+			evWindowStart := from.addDays(-spanPad)
+			evHorizon := toNextDay
+			if evHasOverrides {
+				if evOvBounds.earliest.before(evWindowStart) {
+					evWindowStart = evOvBounds.earliest
+				}
+				if ovEnd := evOvBounds.latest.addDays(1); ovEnd.after(evHorizon) {
+					evHorizon = ovEnd
+				}
+			}
+			if _, err := enumSeries(ev, evWindowStart, evHorizon, visit); err != nil {
 				return nil, err
 			}
 		} else {
@@ -182,8 +235,8 @@ func buildOccurrences(events []Event, overrides map[overrideKey]Override, from, 
 		Conflicts:   conflictPairsOf(occs),
 		Transitions: trs,
 		Zone:        zoneName,
-		From:        from.dateStr(),
-		To:          to.dateStr(),
+		From:        fromStr,
+		To:          toStr,
 	}, nil
 }
 
@@ -336,12 +389,14 @@ func findInstance(ev Event, overrides map[overrideKey]Override, date string) (ef
 
 	match := func(candidate wall) bool { return candidate.dateStr() == date }
 	if ev.RRule != nil {
+		windowStart := wall{}
 		horizon := startW
 		if d, err := parseWallDate(date); err == nil {
+			windowStart = d.addDays(-1)
 			horizon = d.addDays(1)
 		}
 		found := false
-		_, err := enumSeries(ev, horizon, func(candidate wall) bool {
+		_, err := enumSeries(ev, windowStart, horizon, func(candidate wall) bool {
 			if match(candidate) {
 				found = true
 				startW = candidate
