@@ -344,9 +344,23 @@
     document.addEventListener("logstream:pause", onDocEvent);
     document.addEventListener("logstream:resume", onDocEvent);
 
+    function closeStream() {
+      if (st.closed) return;
+      st.closed = true;
+      if (st.abort) {
+        try { st.abort.abort(); } catch (e) { /* already aborted */ }
+        st.abort = null;
+      }
+      if (st.flushTimer) { clearTimeout(st.flushTimer); st.flushTimer = null; }
+      if (st.noticeTimer) { clearTimeout(st.noticeTimer); st.noticeTimer = null; }
+      window.removeEventListener("pagehide", closeStream);
+    }
+    window.addEventListener("pagehide", closeStream);
+
     // If the broker tore the iframe down (SPA nav), the reader loop notices
-    // via frame.isConnected on the next chunk and aborts. No listeners on
-    // window outlive the page, and the document listeners die with it.
+    // via frame.isConnected on the next chunk and aborts. On page unload or
+    // tab close, pagehide aborts the open NDJSON stream immediately so the
+    // browser network process does not hang waiting for the server.
 
     frame.__logstreamState = st; // the streamAck case reads this
     st.onAck = onAck;

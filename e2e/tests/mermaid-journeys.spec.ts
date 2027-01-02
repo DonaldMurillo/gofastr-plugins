@@ -33,7 +33,6 @@ test.beforeEach(async ({ page, request, baseURL }) => {
 });
 
 test("invalid syntax reports a parse error instead of leaving the last good diagram up", async ({ page }) => {
-  await page.goto("/mermaid");
   const frame = page.frameLocator("iframe");
   const editor = frame.locator("textarea").first();
   await expect(frame.locator("svg")).toHaveCount(1, { timeout: 25_000 });
@@ -62,10 +61,14 @@ test("mounts sandboxed with no console errors and renders a diagram", async ({ p
 test("editing the source autosaves and survives a reload (the previously-dead save path)", async ({ page }) => {
   const ta = source(page);
   await ta.click();
+  const saved = page.waitForResponse(
+    (r) => r.url().includes(SAVE) && r.request().method() === "POST" && r.ok(),
+    { timeout: 10_000 },
+  );
   await ta.fill("sequenceDiagram; Alice->>Bob: Hello");
 
-  // Autosave debounce is 2s; wait it out, then reload and confirm persistence.
-  await page.waitForTimeout(2600);
+  // Autosave debounce is 2s; wait for the actual POST /save response, then reload.
+  await saved;
   await page.reload();
   await ready(page);
   await expect(source(page)).toHaveValue(/Alice->>Bob: Hello/);

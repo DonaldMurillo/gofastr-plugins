@@ -45,9 +45,13 @@ test("mounts worker-free in the opaque-origin sandbox with no console/boot error
 
 test("editing autosaves and survives a reload", async ({ page }) => {
   await viewLines(page).click();
+  const saved = page.waitForResponse(
+    (r) => r.url().includes(SAVE) && r.request().method() === "POST" && r.ok(),
+    { timeout: 10_000 },
+  );
   await page.keyboard.type("const answer = 42;");
-  // Autosave debounce is 2s; wait it out, then reload and confirm persistence.
-  await page.waitForTimeout(2600);
+  // Autosave debounce is 2s; wait for the actual POST /save response, then reload.
+  await saved;
   await page.reload();
   await ready(page);
   await expect(viewLines(page)).toContainText("const answer = 42;");

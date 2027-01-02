@@ -40,7 +40,7 @@ export default defineConfig({
   use: {
     baseURL: `http://localhost:${PORT}`,
     screenshot: "only-on-failure",
-    trace: "retain-on-failure",
+    trace: "on-first-retry",
   },
   // GOFASTR_ISOLATION_REWRITE=0 on every server below (gofastr#268, shipped in
   // v0.74.0). It keeps isolation ON and only stops it remapping an explicitly

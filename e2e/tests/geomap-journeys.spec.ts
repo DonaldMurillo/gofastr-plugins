@@ -24,6 +24,15 @@ import { test, expect, type Page } from "@playwright/test";
 const MAP = "/map";
 const SAVE = "/__gofastr/plugin/map/save";
 
+// Minimal valid MapLibre Style Spec v8 document served for OpenFreeMap requests
+// so tests never fetch live internet vector tiles/sprites while still booting
+// real MapLibre GL, WebGL canvas, style switching, markers, clustering, and flyTo.
+const MINIMAL_STYLE_JSON = JSON.stringify({
+  version: 8,
+  sources: {},
+  layers: [],
+});
+
 const container = (page: Page) => page.locator(".maplibregl-map");
 const canvas = (page: Page) => page.locator("canvas.maplibregl-canvas");
 // Pins carry .geomap-pin. Cluster bubbles are maplibregl.Markers too, so
@@ -97,6 +106,17 @@ async function ready(page: Page): Promise<void> {
 }
 
 test.beforeEach(async ({ page, request, baseURL }) => {
+  // Skip animated flyTo/easeTo frames under software WebGL; MapLibre honors
+  // prefers-reduced-motion and still emits moveend/zoomend identically.
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await page.route("https://tiles.openfreemap.org/**", (route) =>
+    route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      headers: { "access-control-allow-origin": "*" },
+      body: MINIMAL_STYLE_JSON,
+    }),
+  );
   // Reset the shared demo doc to a known baseline so a marker-count assertion
   // is not polluted by a prior test's pins. The handler accepts either the
   // top-level fields or the `doc` blob form; we send both.
@@ -229,7 +249,7 @@ test("renaming a pin in its popup persists across reload", async ({ page }) => {
   await page.locator("#save").click();
   await expect(page.locator("#save-status")).toContainText(/saved/i, { timeout: 5_000 });
 
-  await page.reload();
+  await page.reload({ waitUntil: "domcontentloaded" });
   await ready(page);
   // The label — not just the pin — must survive the round-trip. A doc that keeps
   // coordinates but drops labels still renders a map that looks right.
@@ -269,7 +289,7 @@ test("deleting one pin leaves the others and persists", async ({ page }) => {
 
   await page.locator("#save").click();
   await expect(page.locator("#save-status")).toContainText(/saved/i, { timeout: 5_000 });
-  await page.reload();
+  await page.reload({ waitUntil: "domcontentloaded" });
   await ready(page);
   await expect.poll(async () => (await doc(page)).markers.map((m) => m.label), { timeout: 8_000 })
     .toEqual(["alpha", "charlie"]);
@@ -328,7 +348,7 @@ test("dragging a pin moves it and the new position persists", async ({ page }) =
 
   await page.locator("#save").click();
   await expect(page.locator("#save-status")).toContainText(/saved/i, { timeout: 5_000 });
-  await page.reload();
+  await page.reload({ waitUntil: "domcontentloaded" });
   await ready(page);
 
   const after = (await doc(page)).markers[0];

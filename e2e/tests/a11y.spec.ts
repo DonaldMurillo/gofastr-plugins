@@ -7,8 +7,10 @@
 import { test, expect, type Page } from "@playwright/test";
 import AxeBuilder from "@axe-core/playwright";
 
+const A11Y_DOC_ID = "a11y";
+
 const EMPTY_DOC = {
-  docId: "demo",
+  docId: A11Y_DOC_ID,
   doc: { type: "doc", content: [{ type: "paragraph" }] },
   markdown: "",
   schemaVersion: "richtext-v1",
@@ -152,7 +154,7 @@ test.describe("richtext a11y", () => {
   });
 
   test("a11y: framed demo page (host chrome)", async ({ page }) => {
-    await page.goto("/richtext");
+    await page.goto(`/richtext?doc=${A11Y_DOC_ID}`);
     await page.waitForFunction(() => {
       const f = document.querySelector("iframe") as (HTMLIFrameElement & { __richtextReady?: boolean }) | null;
       return !!f && f.__richtextReady === true;
@@ -161,7 +163,7 @@ test.describe("richtext a11y", () => {
   });
 
   test("a11y: trusted page with the full editor DOM, slash menu open", async ({ page }) => {
-    await page.goto("/__gofastr/plugin/richtext/trusted");
+    await page.goto(`/__gofastr/plugin/richtext/trusted?doc=${A11Y_DOC_ID}`);
     await page.waitForFunction(
       () => (window as unknown as { __richtextTrustedReady?: boolean }).__richtextTrustedReady === true
     );
@@ -175,7 +177,7 @@ test.describe("richtext a11y", () => {
   });
 
   test("a11y: trusted page with a selection + bubble toolbar open", async ({ page }) => {
-    await page.goto("/__gofastr/plugin/richtext/trusted");
+    await page.goto(`/__gofastr/plugin/richtext/trusted?doc=${A11Y_DOC_ID}`);
     await page.waitForFunction(
       () => (window as unknown as { __richtextTrustedReady?: boolean }).__richtextTrustedReady === true
     );
@@ -190,7 +192,7 @@ test.describe("richtext a11y", () => {
     // Give the read view real content first.
     await request.post(`${baseURL}/__gofastr/plugin/richtext/save`, {
       data: {
-        docId: "demo",
+        docId: A11Y_DOC_ID,
         doc: {
           type: "doc",
           content: [
@@ -202,7 +204,7 @@ test.describe("richtext a11y", () => {
         schemaVersion: "richtext-v1",
       },
     });
-    await page.goto("/__gofastr/plugin/richtext/read?doc=demo");
+    await page.goto(`/__gofastr/plugin/richtext/read?doc=${A11Y_DOC_ID}`);
     await audit(page, "SSR read view");
   });
 });
@@ -288,7 +290,9 @@ async function waitForBridgedTheme(page: Page): Promise<void> {
 }
 
 /**
- * Switch the host page's scheme and let the new tokens re-bridge.
+ * Switch the host page's scheme and wait for the new tokens to re-bridge into
+ * the iframe (all plugin frames write data-color-scheme on their own <html>
+ * synchronously alongside the bridged tokens).
  *
  * Returns the scheme actually in effect, which the caller must check: a test
  * that asks for dark, silently gets light, and then passes is measuring the
@@ -305,8 +309,15 @@ async function setScheme(page: Page, scheme: "light" | "dark"): Promise<string |
         document.documentElement.dataset.colorScheme = sc;
       }, scheme);
     }
-    await page.waitForTimeout(500); // tokens re-bridge into the frame
+    await page.waitForFunction(
+      (sc) => document.documentElement.dataset.colorScheme === sc,
+      scheme,
+      { timeout: 5_000 }
+    );
   }
+  await expect(page.frameLocator("iframe").locator("html")).toHaveAttribute("data-color-scheme", scheme, {
+    timeout: 10_000,
+  });
   return page.evaluate(() => document.documentElement.dataset.colorScheme);
 }
 
@@ -324,7 +335,6 @@ for (const plugin of ["datagrid", "chart", "logstream", "imageedit", "formbuilde
     for (const scheme of ["light", "dark"] as const) {
       const applied = await setScheme(page, scheme);
       expect(applied, `asked for ${scheme}, page is in ${applied}`).toBe(scheme);
-      await waitForBridgedTheme(page);
 
       const rgb = await frameTokenRGB(page, names);
 

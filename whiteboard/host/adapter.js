@@ -245,6 +245,15 @@
       if (was) was.close();
       pushStatus(s);
     };
+    if (!s.onPageHide) {
+      s.onPageHide = function () {
+        var cur = s.es;
+        s.es = null;
+        s.connected = false;
+        if (cur) cur.close();
+      };
+      window.addEventListener("pagehide", s.onPageHide);
+    }
   }
 
   function disconnect(s) {
@@ -253,6 +262,10 @@
     s.connected = false;
     s.participants = 0;
     if (was) was.close();
+    if (s.onPageHide) {
+      window.removeEventListener("pagehide", s.onPageHide);
+      s.onPageHide = null;
+    }
     pushStatus(s);
   }
 
