@@ -107,6 +107,7 @@
   host.register("chart", {
     manifest: {
       entry:        CHART_HTML_URL,
+      cached:       /\.[0-9a-f]+\.html$/.test(CHART_HTML_URL),
       isolation:    "sandbox-iframe-opaque",
       sandbox:      ["allow-scripts"],
       capabilities: DEFAULT_CAPS,

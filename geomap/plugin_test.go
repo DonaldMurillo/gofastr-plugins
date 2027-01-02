@@ -133,17 +133,28 @@ func TestDemoPageWiresRuntime(t *testing.T) {
 	body, _ := io.ReadAll(resp.Body)
 	resp.Body.Close()
 	page := string(body)
+	a := hashedAssets()
 	for _, want := range []string{
 		"--color-", // bridged theme tokens
-		`<link rel="stylesheet" href="` + MapCSSURL, // overlay stylesheet
-		`<script src="` + MapJSURL,                  // runtime script
-		`data-color-scheme="light"`,                 // deterministic default scheme
-		`data-geomap`,                               // inline host-page mount element
-		`data-label="Tokyo"`,                        // flyTo e2e target card
-		`input[name="map_doc"]`,                     // canonical doc hidden field (e2e reads it)
+		`<link rel="stylesheet" href="` + a.cssURL, // overlay stylesheet (immutable)
+		`<script src="` + a.jsURL,                  // runtime script (immutable)
+		`data-color-scheme="light"`,                // deterministic default scheme
+		`data-geomap`,                              // inline host-page mount element
+		`data-label="Tokyo"`,                       // flyTo e2e target card
+		`input[name="map_doc"]`,                    // canonical doc hidden field (e2e reads it)
 	} {
 		if !strings.Contains(page, want) {
 			t.Errorf("demo page missing %q", want)
+		}
+	}
+	for _, path := range []string{a.jsURL, a.cssURL} {
+		r, err := http.Get(srv.URL + path)
+		if err != nil {
+			t.Fatalf("GET %s: %v", path, err)
+		}
+		r.Body.Close()
+		if r.StatusCode != http.StatusOK || !strings.Contains(r.Header.Get("Cache-Control"), "immutable") {
+			t.Errorf("%s: status=%d Cache-Control=%q, want 200 immutable", path, r.StatusCode, r.Header.Get("Cache-Control"))
 		}
 	}
 }

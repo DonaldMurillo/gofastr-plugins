@@ -125,6 +125,7 @@
   host.register("formbuilder", {
     manifest: {
       entry:        BUILDER_HTML_URL,
+      cached:       /\.[0-9a-f]+\.html$/.test(BUILDER_HTML_URL),
       isolation:    "sandbox-iframe-opaque",
       sandbox:      ["allow-scripts"],
       capabilities: ["document:read", "document:write", "theme:read"],

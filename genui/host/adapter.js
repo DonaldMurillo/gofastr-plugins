@@ -364,6 +364,7 @@
   host.register("genui", {
     manifest: {
       entry:        FRAME_HTML_URL,
+      cached:       /\.[0-9a-f]+\.html$/.test(FRAME_HTML_URL),
       isolation:    "sandbox-iframe-opaque",
       sandbox:      ["allow-scripts"],
       capabilities: DEFAULT_CAPS,

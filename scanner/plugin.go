@@ -303,16 +303,18 @@ func (p *Plugin) Init(app *framework.App) error {
 	// script-src the EXPLICIT origin — never 'self', which an opaque-origin
 	// frame resolves to null and Safari then blocks, measured) to exactly
 	// these.
-	srv := pluginhost.NewAssetServer(framedAssets(), RoutePrefix, []pluginhost.AssetSpec{
-		{Name: "scan.html", ContentType: "text/html; charset=utf-8", Framed: true},
-		{Name: "scan.js", ContentType: "text/javascript; charset=utf-8", Framed: true},
-		{Name: "scan.css", ContentType: "text/css; charset=utf-8", Framed: true},
-	})
+	frame := composeFrame()
+	srv := pluginhost.NewAssetServer(nil, RoutePrefix, nil)
+	srv.AddBytes(frame.url, "text/html; charset=utf-8", true, frame.html,
+		pluginhost.WithInlineScript(frame.script), pluginhost.WithCache(pluginhost.CachePublicImmutable))
+	srv.AddBytes(FrameHTMLURL, "text/html; charset=utf-8", true, frame.rawHTML)
+	srv.AddBytes(ScanJSURL, "text/javascript; charset=utf-8", true, frame.rawJS)
+	srv.AddBytes(ScanCSSURL, "text/css; charset=utf-8", true, frame.rawCSS)
 	// Host-page (non-framed) scripts: the adapter that owns the camera and
 	// the capture loop, and config.js that publishes this instance's
 	// formats + rate for the adapter to merge into the manifest it
 	// registers.
-	srv.AddBytes(AdapterScriptURL, "text/javascript; charset=utf-8", false, adapterJSBytes)
+	srv.AddBytes(AdapterScriptURL, "text/javascript; charset=utf-8", false, frame.adapter)
 	srv.AddBytes(ConfigScriptURL, "text/javascript; charset=utf-8", false, p.configScriptBytes())
 	srv.Register(rt)
 

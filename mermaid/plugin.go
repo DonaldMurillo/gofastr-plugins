@@ -111,12 +111,14 @@ func (p *Plugin) Manifest() pluginhost.Manifest { return p.manifest }
 func (p *Plugin) Init(app *framework.App) error {
 	rt := app.Router()
 	pluginhost.RegisterBrokerRoute(rt)
-	srv := pluginhost.NewAssetServer(framedAssets(), RoutePrefix, []pluginhost.AssetSpec{
-		{Name: "diagram.html", ContentType: "text/html; charset=utf-8", Framed: true},
-		{Name: "diagram.js", ContentType: "text/javascript; charset=utf-8", Framed: true},
-		{Name: "diagram.css", ContentType: "text/css; charset=utf-8", Framed: true},
-	})
-	srv.AddBytes(AdapterScriptURL, "text/javascript; charset=utf-8", false, adapterJSBytes)
+	frame := composeFrame()
+	srv := pluginhost.NewAssetServer(nil, RoutePrefix, nil)
+	srv.AddBytes(frame.url, "text/html; charset=utf-8", true, frame.html,
+		pluginhost.WithInlineScript(frame.script), pluginhost.WithCache(pluginhost.CachePublicImmutable))
+	srv.AddBytes(DiagramHTMLURL, "text/html; charset=utf-8", true, frame.rawHTML)
+	srv.AddBytes(DiagramJSURL, "text/javascript; charset=utf-8", true, frame.rawJS)
+	srv.AddBytes(DiagramCSSURL, "text/css; charset=utf-8", true, frame.rawCSS)
+	srv.AddBytes(AdapterScriptURL, "text/javascript; charset=utf-8", false, frame.adapter)
 	srv.Register(rt)
 	rt.Post(SaveURL, http.HandlerFunc(p.handleSave))
 	if p.withDemoPage {

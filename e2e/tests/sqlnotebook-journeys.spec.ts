@@ -167,7 +167,7 @@ test("a failed engine fetch degrades honestly and does not brick the mount", asy
   // The engine's only road into the frame is the host adapter's fetch, since
   // connect-src 'none' means the frame cannot get it itself. Block it.
   let blocked = true;
-  await page.route("**/sql-wasm.wasm", (r) => (blocked ? r.abort() : r.continue()));
+  await page.route(/\/sql-wasm(?:\.[0-9a-f]+)?\.wasm$/, (r) => (blocked ? r.abort() : r.continue()));
   await page.goto("/sqlnotebook");
 
   await expect
@@ -203,7 +203,7 @@ test("the frame issues zero network requests while running a query", async ({ pa
   const framed: string[] = [];
   page.on("request", (r) => {
     const f = r.frame();
-    if (f && f !== page.mainFrame() && f.url().includes("frame.html")) framed.push(r.url());
+    if (f && f !== page.mainFrame() && /frame(?:\.[0-9a-f]+)?\.html/.test(f.url())) framed.push(r.url());
   });
 
   await ready(page);

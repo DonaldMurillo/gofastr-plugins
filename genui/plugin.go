@@ -225,15 +225,17 @@ func (p *Plugin) Init(app *framework.App) error {
 
 	// Framed first-party assets: the frame document + its JS/CSS
 	// sub-resources (built from genui/js into genui/assets).
-	srv := pluginhost.NewAssetServer(framedAssets(), RoutePrefix, []pluginhost.AssetSpec{
-		{Name: "genui.html", ContentType: "text/html; charset=utf-8", Framed: true},
-		{Name: "genui.js", ContentType: "text/javascript; charset=utf-8", Framed: true},
-		{Name: "genui.css", ContentType: "text/css; charset=utf-8", Framed: true},
-	})
+	frame := composeFrame()
+	srv := pluginhost.NewAssetServer(nil, RoutePrefix, nil)
+	srv.AddBytes(frame.url, "text/html; charset=utf-8", true, frame.html,
+		pluginhost.WithInlineScript(frame.script), pluginhost.WithCache(pluginhost.CachePublicImmutable))
+	srv.AddBytes(FrameHTMLURL, "text/html; charset=utf-8", true, frame.rawHTML)
+	srv.AddBytes(GenuiJSURL, "text/javascript; charset=utf-8", true, frame.rawJS)
+	srv.AddBytes(GenuiCSSURL, "text/css; charset=utf-8", true, frame.rawCSS)
 	// Host-page (non-framed) scripts: the adapter that owns the compose
 	// pipeline, and config.js that publishes this instance's action
 	// allow-list for the adapter's narrowing and the frame's validator.
-	srv.AddBytes(AdapterScriptURL, "text/javascript; charset=utf-8", false, adapterJSBytes)
+	srv.AddBytes(AdapterScriptURL, "text/javascript; charset=utf-8", false, frame.adapter)
 	srv.AddBytes(ConfigScriptURL, "text/javascript; charset=utf-8", false, p.configScriptBytes())
 	srv.Register(rt)
 

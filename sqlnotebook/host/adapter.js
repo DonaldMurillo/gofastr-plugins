@@ -173,6 +173,25 @@
     return DEFAULT_SEED;
   }
 
+  // Memoized WASM bytes promise so multiple mounts (or SPA re-mounts) share
+  // one fetch of the 643 KB engine; cleared on error so a transient failure
+  // can retry cleanly. Each mount receives its own .slice(0) copy.
+  var wasmPromise = null;
+  function loadWasm() {
+    if (!wasmPromise) {
+      wasmPromise = fetch(WASM_URL, { credentials: "same-origin" })
+        .then(function (r) {
+          if (!r.ok) throw new Error("wasm HTTP " + r.status);
+          return r.arrayBuffer();
+        })
+        ["catch"](function (e) {
+          wasmPromise = null;
+          throw e;
+        });
+    }
+    return wasmPromise;
+  }
+
   // Fetch the wasm same-origin and hand the bytes into the frame. The frame
   // has connect-src 'none' and can never do this itself — this relay IS the
   // engine's only road in.
@@ -180,17 +199,14 @@
     var frame = api.iframe;
     if (frame.__sqlnbInitSent) return; // one init per mount, however ready re-fires
     frame.__sqlnbInitSent = true;
-    fetch(WASM_URL, { credentials: "same-origin" })
-      .then(function (r) {
-        if (!r.ok) throw new Error("wasm HTTP " + r.status);
-        return r.arrayBuffer();
-      })
+    loadWasm()
       .then(function (buf) {
-        debug.wasmBytes = buf.byteLength;
+        var copy = buf.slice(0);
+        debug.wasmBytes = copy.byteLength;
         debug.initSent += 1;
         api.sendEvent("sqlnb/init", {
           v: SQLNB_VERSION,
-          wasm: buf,
+          wasm: copy,
           seed: seedFromMarker(api.marker)
         });
       })
@@ -219,6 +235,7 @@
   host.register("sqlnotebook", {
     manifest: {
       entry:        FRAME_HTML_URL,
+      cached:       /\.[0-9a-f]+\.html$/.test(FRAME_HTML_URL),
       isolation:    "sandbox-iframe-opaque",
       sandbox:      ["allow-scripts"],
       // The database lives inside the frame; the only host resource this
