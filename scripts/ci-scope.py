@@ -79,6 +79,13 @@ IGNORED_PREFIXES = (
 # Prose that a root Go test reads (TestChangelogRecordsEveryShippedPlugin).
 GO_ONLY_EXACT = {"CHANGELOG.md"}
 
+# Files outside <plugin>/js/ and <plugin>/assets/ that a plugin's JS tests or
+# build script read. Changing one must also plan that plugin's JS job.
+JS_EXTRA_INPUTS = {
+    "richtext/article-cases.json": ("richtext",),
+    "richtext/highlight-cases.json": ("richtext",),
+}
+
 FULL_EXACT = {
     "go.mod",
     "go.sum",
@@ -162,6 +169,9 @@ def plan_for_files(files: list[str]) -> dict[str, str]:
 
         if p in FULL_EXACT or p.startswith(FULL_PREFIXES):
             return full_plan()
+
+        if p in JS_EXTRA_INPUTS:
+            js_plugins.update(JS_EXTRA_INPUTS[p])
 
         parts = p.split("/")
         top = parts[0]
