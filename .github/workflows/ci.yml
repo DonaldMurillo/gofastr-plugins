@@ -62,12 +62,12 @@ jobs:
       GOWORK: "off"
       GOTOOLCHAIN: local
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
       # The root job alone populates this cache. Matrix jobs would each
       # compress it before discovering another runner already saved it.
       - &setup-go
         id: go
-        uses: actions/setup-go@v6
+        uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
           cache: false
@@ -139,7 +139,7 @@ jobs:
       GOWORK: "off"
       GOTOOLCHAIN: local
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
       - *setup-go
       - *go-cache-info
       - *restore-go
@@ -196,7 +196,7 @@ jobs:
     runs-on: ubuntu-latest
     if: github.event_name != 'schedule'
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
       - *setup-go
       - *go-cache-info
       - *restore-go
@@ -239,7 +239,7 @@ jobs:
       # code regressed. Install the browser explicitly instead, and assert it is
       # reachable under a name chromedp actually looks for — better to fail here,
       # loudly, than 20s into a test that appears to be about the editor.
-      - uses: browser-actions/setup-chrome@v1
+      - uses: browser-actions/setup-chrome@v2
         id: setup-chrome
         with:
           chrome-version: stable
@@ -276,7 +276,7 @@ jobs:
       # that TRIPPED the ceiling is the most interesting point in the series.
       - name: upload the latency gate reading
         if: always() && hashFiles('example/latency-gate.json') != ''
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: latency-gate
           path: example/latency-gate.json
@@ -294,7 +294,7 @@ jobs:
     runs-on: ubuntu-latest
     if: github.event_name != 'schedule'
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
       - *setup-go
       - *go-cache-info
       - *restore-go
@@ -323,11 +323,11 @@ jobs:
       # fails if a new <plugin>/js/package.json is added without being listed here.
       PLUGINS: "richtext, mermaid, monaco, tour, geomap, pdf, datagrid, chart, logstream, imageedit, formbuilder, calendar, whiteboard, scanner, genui, sqlnotebook"
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
       - name: Fetch pull request base
         if: github.event_name == 'pull_request'
         run: git fetch --no-tags --depth=1 origin "${{ github.event.pull_request.base.sha }}"
-      - uses: actions/setup-node@v5
+      - uses: actions/setup-node@v7
         with:
           node-version: 22
           cache: npm
@@ -395,7 +395,7 @@ jobs:
     runs-on: ubuntu-latest
     if: github.event_name != 'schedule'
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
       - *setup-go
       - *go-cache-info
       - *restore-go
@@ -410,7 +410,7 @@ jobs:
           go build -ldflags="-s -w" -o e2e-bin/blogapp ./recipes/blogapp &
           p3=$!
           wait "$p1" "$p2" "$p3"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: e2e-bins
           path: e2e-bin/
@@ -438,20 +438,20 @@ jobs:
     needs: e2e-build
     if: github.event_name != 'schedule'
     steps:
-      - uses: actions/checkout@v5
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
         with:
           name: e2e-bins
           path: e2e-bin
       - run: chmod +x e2e-bin/*
-      - uses: actions/setup-node@v5
+      - uses: actions/setup-node@v7
         with:
           node-version: 22
           cache: npm
           cache-dependency-path: e2e/package-lock.json
       - name: cache playwright chromium
         id: pw-cache
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: ~/.cache/ms-playwright
           key: playwright-${{ runner.os }}-chromium-${{ hashFiles('e2e/package-lock.json') }}
@@ -470,7 +470,7 @@ jobs:
           E2E_BIN_DIR: ${{ github.workspace }}/e2e-bin
           E2E_WORKERS: "4"
         run: npx playwright test demo-shots --project=shots
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         # Uploaded even when the capture fails: a run that died halfway still
         # has the pages it managed, and a blank page is itself the finding.
         if: always()
@@ -495,11 +495,11 @@ jobs:
     runs-on: ubuntu-latest
     if: github.event_name == 'workflow_dispatch'
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
       - *setup-go
       - *go-cache-info
       - *restore-go
-      - uses: actions/setup-node@v5
+      - uses: actions/setup-node@v7
         with:
           node-version: 22
           cache: npm
@@ -519,7 +519,7 @@ jobs:
           # rates are between.
           GOFASTR_DEMO_FAST_LPS: ${{ inputs.load_profile_rate || '6000' }}
         run: npx playwright test logstream-loadprofile --reporter=list
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: logstream-load-profile
@@ -552,20 +552,20 @@ jobs:
           - { browser: chromium, shard: 2, total: 3, workers: "2" }
           - { browser: chromium, shard: 3, total: 3, workers: "2" }
     steps:
-      - uses: actions/checkout@v5
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
         with:
           name: e2e-bins
           path: e2e-bin
       - run: chmod +x e2e-bin/*
-      - uses: actions/setup-node@v5
+      - uses: actions/setup-node@v7
         with:
           node-version: 22
           cache: npm
           cache-dependency-path: e2e/package-lock.json
       - name: cache playwright ${{ matrix.browser }}
         id: pw-cache
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: ~/.cache/ms-playwright
           key: playwright-${{ runner.os }}-${{ matrix.browser }}-${{ hashFiles('e2e/package-lock.json') }}
@@ -593,7 +593,7 @@ jobs:
           echo "Running ${#specs[@]} spec files: ${specs[*]}"
           npx playwright test --project=${{ matrix.browser }} "${specs[@]}"
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: failure()
         with:
           name: playwright-report-${{ matrix.browser }}-${{ matrix.shard }}
