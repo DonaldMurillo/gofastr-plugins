@@ -10,7 +10,7 @@
     "test": "node --test \"test/**/*.test.ts\""
   },
   "dependencies": {
-    "markdown-it": "14.4.1",
+    "markdown-it": "14.5.0",
     "prosemirror-commands": "1.7.3",
     "prosemirror-dropcursor": "1.8.4",
     "prosemirror-gapcursor": "1.4.1",
