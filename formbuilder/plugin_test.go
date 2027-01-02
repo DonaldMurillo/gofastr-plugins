@@ -3,6 +3,7 @@ package formbuilder
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -590,5 +591,65 @@ func TestManifestInvariants(t *testing.T) {
 	}
 	if m.Schema != SchemaVersion || m.Entry != BuilderHTMLURL {
 		t.Errorf("manifest schema/entry drifted: %q %q", m.Schema, m.Entry)
+	}
+}
+
+func TestPatternCacheIsBounded(t *testing.T) {
+	cached := func() int {
+		patternCache.RLock()
+		defer patternCache.RUnlock()
+		return len(patternCache.m)
+	}
+	docWith := func(i int) Doc {
+		return Doc{Version: SchemaVersion, Fields: []Field{{
+			Type: "text", Name: "f", Label: "f", Rules: Rules{Pattern: fmt.Sprintf("^x{%d}$", i)},
+		}}}
+	}
+	before := cached()
+	for i := range 3 * maxCachedPatterns {
+		doc := docWith(i)
+		if err := ValidateDoc(&doc); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := cached(); got != before {
+		t.Errorf("checking documents cached %d patterns, want none", got-before)
+	}
+	for i := range 3 * maxCachedPatterns {
+		ValidateValues(docWith(i), url.Values{"f": {"x"}})
+	}
+	if got := cached(); got > maxCachedPatterns {
+		t.Errorf("cache holds %d patterns, want at most %d", got, maxCachedPatterns)
+	}
+}
+
+func BenchmarkValidateValuesWithPatterns(b *testing.B) {
+	patterns := []string{
+		`^[A-Za-z][A-Za-z0-9 _-]{2,40}$`,
+		`^[0-9]{5}(-[0-9]{4})?$`,
+		`^\+?[1-9][0-9]{7,14}$`,
+		`^[A-Z]{2,4}-[0-9]{4,8}$`,
+		`^https?://[a-z0-9.-]+\.[a-z]{2,}(/.*)?$`,
+	}
+	doc := Doc{Version: SchemaVersion}
+	vals := url.Values{}
+	samples := []string{"Jane Doe", "94107-1234", "+14155550199", "INV-20260001", "https://example.com/docs"}
+	for i := range 10 {
+		name := "field_" + string(rune('a'+i))
+		doc.Fields = append(doc.Fields, Field{
+			Type:     "text",
+			Name:     name,
+			Label:    name,
+			Required: true,
+			Rules:    Rules{Pattern: patterns[i%len(patterns)]},
+		})
+		vals.Set(name, samples[i%len(samples)])
+	}
+	b.ReportAllocs()
+	b.ResetTimer()
+	for b.Loop() {
+		if errs := ValidateValues(doc, vals); len(errs) != 0 {
+			b.Fatalf("unexpected validation errors: %v", errs)
+		}
 	}
 }

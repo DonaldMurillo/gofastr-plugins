@@ -456,6 +456,73 @@ func TestStreamStopsWhenClientDisconnects(t *testing.T) {
 	}
 }
 
+// TestStreamLiveTailFlushesSingleLinePromptly verifies that coalescing never
+// holds a single line from a quiet source indefinitely: the 10 ms flush timer
+// delivers it promptly while the source stays open.
+func TestStreamLiveTailFlushesSingleLinePromptly(t *testing.T) {
+	src := SourceFunc(func(ctx context.Context, _ uint64, yield func(Line) error) error {
+		if err := yield(Line{Seq: 1, Text: "live single line"}); err != nil {
+			return err
+		}
+		<-ctx.Done()
+		return ctx.Err()
+	})
+	app, _ := newTestApp(t, WithDevGrantAll(), WithSource(src))
+	srv := httptest.NewServer(app.Router())
+	defer srv.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, srv.URL+StreamURL, nil)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("GET stream: %v", err)
+	}
+	defer resp.Body.Close()
+
+	lineCh := make(chan string, 1)
+	go func() {
+		br := bufio.NewReader(resp.Body)
+		s, err := br.ReadString('\n')
+		if err == nil {
+			lineCh <- s
+		}
+	}()
+	select {
+	case got := <-lineCh:
+		if !strings.Contains(got, `"live single line"`) {
+			t.Errorf("unexpected line: %q", got)
+		}
+	case <-time.After(500 * time.Millisecond):
+		t.Fatal("single live-tail line was not flushed promptly")
+	}
+	cancel()
+}
+
+func TestStreamJSONEncodingParity(t *testing.T) {
+	samples := []string{
+		`plain ascii line`,
+		`12:00:01 ` + "\x1b[32mINFO\x1b[0m" + ` quoted="hi" slash=\ tab=` + "\t" + ` html=<script>&</script>`,
+		`unicode 日本語 🚀 and control ` + "\x07" + ` char`,
+	}
+	for i, text := range samples {
+		line := Line{Seq: uint64(i + 1), Text: text}
+		want, err := json.Marshal(line)
+		if err != nil {
+			t.Fatalf("json.Marshal: %v", err)
+		}
+		want = append(want, '\n')
+		sw := newStreamWriter(&discardFlushWriter{header: make(http.Header)}, &discardFlushWriter{header: make(http.Header)})
+		got, err := sw.encodeLineLocked(line)
+		if err != nil {
+			t.Fatalf("encodeLineLocked: %v", err)
+		}
+		if string(got) != string(want) {
+			t.Errorf("sample %d mismatch:\ngot  %q\nwant %q", i, got, want)
+		}
+	}
+}
+
 // NOTE: there is deliberately NO stalled-consumer deadline test. The write
 // deadline is best-effort because gofastr's router wraps the ResponseWriter
 // past what http.NewResponseController can reach — under this repo's own
@@ -498,4 +565,49 @@ func TestManifestInvariants(t *testing.T) {
 	if err := m.Validate(); err != nil {
 		t.Fatalf("Validate: %v", err)
 	}
+}
+
+type discardFlushWriter struct {
+	header  http.Header
+	writes  int
+	flushes int
+	bytes   int
+}
+
+func (d *discardFlushWriter) Header() http.Header { return d.header }
+func (d *discardFlushWriter) WriteHeader(int)     {}
+func (d *discardFlushWriter) Write(p []byte) (int, error) {
+	d.writes++
+	d.bytes += len(p)
+	return len(p), nil
+}
+func (d *discardFlushWriter) Flush() { d.flushes++ }
+
+func BenchmarkStreamBurst(b *testing.B) {
+	const numLines = 2000
+	src := SourceFunc(func(_ context.Context, after uint64, yield func(Line) error) error {
+		for n := uint64(1); n <= numLines; n++ {
+			if n <= after {
+				continue
+			}
+			if err := yield(Line{Seq: n, Text: "12:00:01 \x1b[32mINFO\x1b[0m svc-1 deterministic log line payload"}); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	p := New(WithDevGrantAll(), WithSource(src))
+	req := httptest.NewRequest(http.MethodGet, StreamURL, nil)
+
+	b.ReportAllocs()
+	b.ResetTimer()
+	var totalFlushes, totalWrites int
+	for b.Loop() {
+		w := &discardFlushWriter{header: make(http.Header)}
+		p.handleStream(w, req)
+		totalFlushes += w.flushes
+		totalWrites += w.writes
+	}
+	b.ReportMetric(float64(totalFlushes)/float64(b.N), "flushes/op")
+	b.ReportMetric(float64(totalWrites)/float64(b.N), "writes/op")
 }

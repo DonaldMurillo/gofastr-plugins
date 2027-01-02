@@ -92,18 +92,24 @@
   // request}), and the iframe element itself carries the mirrors.
   function startStream(api) {
     var frame = api.iframe;
+    if (frame.__logstreamState && frame.__logstreamState.close) {
+      frame.__logstreamState.close();
+    }
     var st = {
-      acked: 0,          // highest seq the frame acknowledged
-      sent: 0,           // highest seq handed to the frame
-      inFlight: [],      // [{first,last}] of unacknowledged batches
-      buffer: [],        // lines waiting for a free window slot
-      dropped: 0,        // lines dropped host-side, not yet reported
+      acked: 0,                    // highest seq the frame acknowledged
+      sent: 0,                     // highest seq handed to the frame
+      inFlight: [],                // [{first,last}] of unacknowledged batches
+      buffer: new Array(BUFFER_MAX), // fixed-capacity circular ring buffer
+      bufHead: 0,
+      bufTail: 0,
+      bufCount: 0,
+      dropped: 0,                  // lines dropped host-side, not yet reported
       droppedTotal: 0,
       delivered: 0,
       acks: 0,
-      notices: 0,        // out-of-band gap notices sent to the frame
-      noticeTimer: null, // pending coalesced notice, if any
-      lastNoticeAt: 0,   // when the last notice actually went out
+      notices: 0,                  // out-of-band gap notices sent to the frame
+      noticeTimer: null,           // pending coalesced notice, if any
+      lastNoticeAt: 0,             // when the last notice actually went out
       paused: false,
       reconnects: 0,
       abort: null,
@@ -124,6 +130,25 @@
       // or answered without ever writing the marker.
       mirror("__logstreamNotices", st.notices);
       mirror("__logstreamAcks", st.acks);
+    }
+
+    function closeStream() {
+      if (st.closed) return;
+      st.closed = true;
+      if (st.abort) {
+        st.abort.abort();
+        st.abort = null;
+      }
+      if (st.noticeTimer) {
+        clearTimeout(st.noticeTimer);
+        st.noticeTimer = null;
+      }
+      if (st.flushTimer) {
+        clearTimeout(st.flushTimer);
+        st.flushTimer = null;
+      }
+      document.removeEventListener("logstream:pause", onDocEvent);
+      document.removeEventListener("logstream:resume", onDocEvent);
     }
 
     // Release every in-flight batch the ack covers, then top the window back
@@ -203,8 +228,15 @@
     // than that batch, so the marker lands above it in the terminal).
     function maybeSend() {
       if (st.closed || st.paused) return;
-      while (st.inFlight.length < MAX_IN_FLIGHT && st.buffer.length > 0) {
-        var lines = st.buffer.splice(0, BATCH_MAX);
+      while (st.inFlight.length < MAX_IN_FLIGHT && st.bufCount > 0) {
+        var take = st.bufCount < BATCH_MAX ? st.bufCount : BATCH_MAX;
+        var lines = new Array(take);
+        for (var i = 0; i < take; i++) {
+          lines[i] = st.buffer[st.bufHead];
+          st.buffer[st.bufHead] = undefined;
+          st.bufHead = (st.bufHead + 1) % BUFFER_MAX;
+        }
+        st.bufCount -= take;
         var first = lines[0].seq;
         var last = lines[lines.length - 1].seq;
         var dropped = st.dropped;
@@ -222,9 +254,7 @@
           });
         } catch (e) {
           // The iframe went away between checks (SPA nav race): stop quietly.
-          st.closed = true;
-          if (st.abort) st.abort.abort();
-          if (st.noticeTimer) { clearTimeout(st.noticeTimer); st.noticeTimer = null; }
+          closeStream();
           return;
         }
         st.sent = last;
@@ -244,14 +274,18 @@
     function onLine(obj) {
       if (!obj || typeof obj.seq !== "number" || typeof obj.text !== "string") return;
       if (obj.seq <= st.sent) return; // duplicate after reconnect: drop host-side
-      st.buffer.push({ seq: obj.seq, text: obj.text });
-      if (st.buffer.length > BUFFER_MAX) {
+      if (st.bufCount >= BUFFER_MAX) {
         // The explicit overflow path: producer outruns consumer, the window
         // is full, the buffer is full — drop the OLDEST line and count it.
-        st.buffer.shift();
+        st.buffer[st.bufHead] = undefined;
+        st.bufHead = (st.bufHead + 1) % BUFFER_MAX;
+        st.bufCount -= 1;
         st.dropped += 1;
         st.droppedTotal += 1;
       }
+      st.buffer[st.bufTail] = { seq: obj.seq, text: obj.text };
+      st.bufTail = (st.bufTail + 1) % BUFFER_MAX;
+      st.bufCount += 1;
       // Tell the frame about a gap OUT OF BAND, immediately.
       //
       // The count used to travel only on the next batch, which under sustained
@@ -280,8 +314,7 @@
     function open() {
       if (st.closed) return;
       if (!frame.isConnected) {
-        st.closed = true;
-        if (st.noticeTimer) { clearTimeout(st.noticeTimer); st.noticeTimer = null; }
+        closeStream();
         return;
       }
       st.abort = new AbortController();
@@ -301,6 +334,7 @@
         function pump() {
           return reader.read().then(function (r) {
             if (st.closed || !frame.isConnected) {
+              closeStream();
               reader.cancel().catch(function () {});
               return;
             }
@@ -312,16 +346,18 @@
               return;
             }
             buf += decoder.decode(r.value, { stream: true });
-            var nl = buf.indexOf("\n");
+            var start = 0;
+            var nl = buf.indexOf("\n", start);
             while (nl !== -1) {
-              var line = buf.slice(0, nl);
-              buf = buf.slice(nl + 1);
+              var line = buf.slice(start, nl);
+              start = nl + 1;
               if (line.trim() !== "") {
                 try { onLine(JSON.parse(line)); }
                 catch (e) { mirror("__logstreamLastError", "E_BAD_JSON"); }
               }
-              nl = buf.indexOf("\n");
+              nl = buf.indexOf("\n", start);
             }
+            if (start > 0) buf = start < buf.length ? buf.slice(start) : "";
             return pump();
           });
         }
@@ -336,6 +372,10 @@
     // Page-level pause/resume: any control on the demo page dispatches these
     // on document. Sending stops; draining continues into the bounded buffer.
     function onDocEvent(ev) {
+      if (st.closed || !frame.isConnected) {
+        closeStream();
+        return;
+      }
       if (ev.type === "logstream:pause") st.paused = true;
       else st.paused = false;
       refreshMirrors();
@@ -344,13 +384,13 @@
     document.addEventListener("logstream:pause", onDocEvent);
     document.addEventListener("logstream:resume", onDocEvent);
 
-    // If the broker tore the iframe down (SPA nav), the reader loop notices
-    // via frame.isConnected on the next chunk and aborts. No listeners on
-    // window outlive the page, and the document listeners die with it.
+    // If the broker tore the iframe down (SPA nav), closeStream removes the
+    // document listeners and clears timers on the next chunk, send, or event.
 
     frame.__logstreamState = st; // the streamAck case reads this
     st.onAck = onAck;
     st.open = open;
+    st.close = closeStream;
     refreshMirrors();
     open();
   }

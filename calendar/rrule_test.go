@@ -21,7 +21,7 @@ func collect(t *testing.T, ev Event, horizon string) []string {
 		t.Fatalf("horizon: %v", err)
 	}
 	var out []string
-	if _, err := enumSeries(ev, h, func(w wall) bool {
+	if _, err := enumSeries(ev, wall{}, h, func(w wall) bool {
 		out = append(out, w.String())
 		return true
 	}); err != nil {
@@ -239,5 +239,59 @@ func TestDaysInMonth(t *testing.T) {
 		if got := daysInMonth(c.y, c.m); got != c.want {
 			t.Errorf("daysInMonth(%d, %s) = %d, want %d", c.y, c.m, got, c.want)
 		}
+	}
+}
+
+func TestWindowStartJumpMatchesFullEnumeration(t *testing.T) {
+	winStart, _ := parseWallDate("2026-03-01")
+	horizon, _ := parseWallDate("2026-04-15")
+	cases := []struct {
+		name string
+		ev   Event
+	}{
+		{"daily_interval1", timed("d1", "2016-01-01T09:00", "2016-01-01T09:30", &RRule{Freq: "DAILY"})},
+		{"daily_interval3_byday", timed("d3", "2016-01-02T09:00", "2016-01-02T09:30", &RRule{Freq: "DAILY", Interval: 3, ByDay: []string{"MO", "WE", "FR"}})},
+		{"daily_until", timed("du", "2016-01-01T09:00", "2016-01-01T09:30", &RRule{Freq: "DAILY", Interval: 5, Until: "2026-03-20"})},
+		{"weekly_interval2_byday", timed("w2", "2016-01-06T10:00", "2016-01-06T10:30", &RRule{Freq: "WEEKLY", Interval: 2, ByDay: []string{"TU", "TH", "SA"}})},
+		{"weekly_no_byday", timed("w1", "2016-01-07T10:00", "2016-01-07T10:30", &RRule{Freq: "WEEKLY", Interval: 3})},
+		{"monthly_day31", timed("m31", "2016-01-31T10:00", "2016-01-31T11:00", &RRule{Freq: "MONTHLY", Interval: 2})},
+		{"monthly_2tu", timed("m2tu", "2016-01-12T10:00", "2016-01-12T11:00", &RRule{Freq: "MONTHLY", Interval: 3, ByDay: []string{"2TU", "-1FR"}})},
+		{"monthly_plain_byday", timed("mplain", "2016-01-05T10:00", "2016-01-05T11:00", &RRule{Freq: "MONTHLY", Interval: 2, ByDay: []string{"TU"}})},
+		{"count_bounded_ignores_jump", timed("cnt", "2026-02-25T09:00", "2026-02-25T09:30", &RRule{Freq: "DAILY", Count: 10})},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			var want, got []string
+			if _, err := enumSeries(c.ev, wall{}, horizon, func(w wall) bool {
+				if !w.before(winStart) {
+					want = append(want, w.String())
+				}
+				return true
+			}); err != nil {
+				t.Fatalf("full enumSeries: %v", err)
+			}
+			if _, err := enumSeries(c.ev, winStart, horizon, func(w wall) bool {
+				if !w.before(winStart) {
+					got = append(got, w.String())
+				}
+				return true
+			}); err != nil {
+				t.Fatalf("jumped enumSeries: %v", err)
+			}
+			if join(got) != join(want) {
+				t.Errorf("jumped != full:\ngot  %s\nwant %s", join(got), join(want))
+			}
+		})
+	}
+}
+
+func TestEnumSeriesEnforcesMaxSteps(t *testing.T) {
+	// DAILY interval=7 starting on a Tuesday with BYDAY=MO matches zero days
+	// across a 1000-year horizon, hitting maxSeriesSteps.
+	ev := timed("spin", "2026-03-03T09:00", "2026-03-03T09:30", &RRule{Freq: "DAILY", Interval: 1, ByDay: []string{"MO"}})
+	far, _ := parseWallDate("3000-01-01")
+	_, err := enumSeries(ev, wall{}, far, func(wall) bool { return true })
+	if err == nil || !strings.Contains(err.Error(), "exceeded") {
+		t.Fatalf("expected maxSeriesSteps error, got %v", err)
 	}
 }

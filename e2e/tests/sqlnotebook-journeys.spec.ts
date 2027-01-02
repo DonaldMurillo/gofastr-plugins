@@ -118,6 +118,20 @@ test("the schema sidebar tracks DDL, not just the seed", async ({ page }) => {
   await expect(tables, "dropping one table must not blank the rest").toContainText("plugins");
 });
 
+test("the schema sidebar follows a rollback that is replaced by another table", async ({ page }) => {
+  await ready(page);
+  const tables = frame(page).locator(".sqlnb-tables");
+
+  await run(page, "BEGIN; CREATE TABLE draft (id INTEGER)");
+  await expect(tables).toContainText("draft");
+
+  // One CREATE before and one after the ROLLBACK: PRAGMA schema_version ends on
+  // the same number both times, so it cannot tell these two schemas apart.
+  await run(page, "ROLLBACK; CREATE TABLE final (id INTEGER)");
+  await expect(tables).toContainText("final");
+  await expect(tables).not.toContainText("draft");
+});
+
 test("the frame is sealed: opaque origin, and the tier grants only wasm", async ({ page, request, baseURL }) => {
   await ready(page);
 

@@ -117,11 +117,16 @@ func validateRRule(r RRule, start wall) error {
 // for each. visit returns false to stop early. Returns the number of
 // instances emitted.
 //
+// `windowStart`, when non-zero and rule.Count == 0, allows jumping directly to
+// the series grid near windowStart in O(1) arithmetic rather than stepping from
+// DTSTART across years or decades. COUNT-bounded rules always step from DTSTART
+// so occurrence indices remain exact.
+//
 // `horizon` bounds enumeration: it stops once a candidate's ORIGINAL date
 // passes it. Callers asking for a window pass to+maxMoveDays so an instance
 // moved out of the window by an override is still generated — filtering on
 // the EFFECTIVE date happens afterwards, in occurrence.go.
-func enumSeries(ev Event, horizon wall, visit func(wall) bool) (int, error) {
+func enumSeries(ev Event, windowStart, horizon wall, visit func(wall) bool) (int, error) {
 	start, err := parseWallAuto(ev.Start)
 	if err != nil {
 		return 0, err
@@ -141,7 +146,6 @@ func enumSeries(ev Event, horizon wall, visit func(wall) bool) (int, error) {
 	}
 	count := rule.Count
 	emitted := 0
-	stopped := false
 
 	// emit applies the shared bounds and hands the candidate to visit.
 	// Returns false when enumeration should stop entirely.
@@ -156,127 +160,179 @@ func enumSeries(ev Event, horizon wall, visit func(wall) bool) (int, error) {
 		return visit(candidate)
 	}
 
+	canJump := count == 0 && windowStart.year != 0
 	switch freq {
 	case "DAILY":
-		allowed := map[time.Weekday]bool{}
-		for _, s := range rule.ByDay {
-			b, err := parseByDay(s)
-			if err != nil {
-				return 0, err
-			}
-			allowed[b.weekday] = true
+		if err := enumDaily(start, rule.ByDay, interval, canJump, windowStart, horizon, emit); err != nil {
+			return emitted, err
 		}
-		for cursor := start; !stopped; cursor = cursor.addDays(interval) {
-			if cursor.after(horizon) {
-				break
-			}
-			if len(allowed) > 0 && !allowed[cursor.weekday()] {
-				continue
-			}
-			if !emit(cursor) {
-				stopped = true
-			}
-		}
-
 	case "WEEKLY":
-		// Weeks start Monday (RFC 5545 WKST default). Without BYDAY a WEEKLY
-		// rule expands only DTSTART's weekday; with BYDAY exactly the listed
-		// weekdays — in both cases from DTSTART onward.
-		allowed := map[time.Weekday]bool{}
-		var order []time.Weekday
-		for _, s := range rule.ByDay {
-			b, err := parseByDay(s)
-			if err != nil {
-				return 0, err
-			}
-			if !allowed[b.weekday] {
-				allowed[b.weekday] = true
-				order = append(order, b.weekday)
-			}
+		if err := enumWeekly(start, rule.ByDay, interval, canJump, windowStart, horizon, emit); err != nil {
+			return emitted, err
 		}
-		if len(order) == 0 {
-			order = append(order, start.weekday())
-		}
-		// `order` decides membership; `allowed` is the membership set. With
-		// no BYDAY the set is DTSTART's weekday alone (RFC semantics).
-		for _, wd := range order {
-			allowed[wd] = true
-		}
-		weekStart := start.addDays(-((int(start.weekday()) + 6) % 7)) // Monday of DTSTART's week
-		for ; !stopped; weekStart = weekStart.addDays(7 * interval) {
-			for i := 0; i < 7 && !stopped; i++ {
-				candidate := weekStart.addDays(i)
-				if candidate.before(start) {
-					continue
-				}
-				if candidate.after(horizon) {
-					stopped = true
-					break
-				}
-				if !allowed[candidate.weekday()] {
-					continue
-				}
-				if !emit(candidate) {
-					stopped = true
-				}
-			}
-			if weekStart.after(horizon) {
-				break
-			}
-		}
-
 	case "MONTHLY":
-		// Without BYDAY: DTSTART's day-of-month every interval-th month;
-		// months lacking that day skip it (Jan 31 has no Feb 31). With
-		// BYDAY: every listed nth-weekday of the month, chronologically.
-		var rules []byDayRule
-		for _, s := range rule.ByDay {
-			b, err := parseByDay(s)
-			if err != nil {
-				return 0, err
-			}
-			rules = append(rules, b)
-		}
-		// The cursor is a (year, month) pair, NOT a wall: AddDate-style
-		// month stepping normalizes Jan 31 → Mar 3, which would silently
-		// corrupt the day-of-month this branch exists to preserve.
-		year, month := start.year, start.month
-		for !stopped {
-			firstOfMonth := wall{year: year, month: month, day: 1, hour: start.hour, min: start.min}
-			if firstOfMonth.after(horizon) {
-				break
-			}
-			var candidates []wall
-			if len(rules) == 0 {
-				if start.day <= daysInMonth(year, month) {
-					candidates = append(candidates, wall{
-						year: year, month: month, day: start.day,
-						hour: start.hour, min: start.min,
-					})
-				}
-			} else {
-				for _, b := range rules {
-					candidates = append(candidates, nthWeekdayOfMonth(year, month, b, start.hour, start.min)...)
-				}
-				sort.Slice(candidates, func(i, j int) bool { return candidates[i].before(candidates[j]) })
-			}
-			for _, candidate := range candidates {
-				if candidate.before(start) {
-					continue // before DTSTART: not part of the series
-				}
-				if candidate.after(horizon) {
-					stopped = true
-					break
-				}
-				if !emit(candidate) {
-					stopped = true
-					break
-				}
-			}
-			year, month = stepMonth(year, month, interval)
+		if err := enumMonthly(start, rule.ByDay, interval, canJump, windowStart, horizon, emit); err != nil {
+			return emitted, err
 		}
 	}
 	return emitted, nil
+}
+
+// daysBetween returns whole calendar days from a's midnight to b's midnight
+// using Unix seconds so multi-century spans cannot overflow time.Duration.
+func daysBetween(a, b wall) int {
+	return int((b.atMidnight().t().Unix() - a.atMidnight().t().Unix()) / 86400)
+}
+
+func enumDaily(start wall, byDay []string, interval int, canJump bool, windowStart, horizon wall, emit func(wall) bool) error {
+	var allowed [7]bool
+	hasFilter := false
+	for _, s := range byDay {
+		b, err := parseByDay(s)
+		if err != nil {
+			return err
+		}
+		allowed[b.weekday] = true
+		hasFilter = true
+	}
+	cursor := start
+	if canJump && windowStart.after(start) {
+		if diff := daysBetween(start, windowStart); diff > 0 {
+			cursor = start.addDays((diff / interval) * interval)
+		}
+	}
+	for steps := 0; !cursor.after(horizon); cursor = cursor.addDays(interval) {
+		steps++
+		if steps > maxSeriesSteps {
+			return fmt.Errorf("rrule expansion exceeded %d steps", maxSeriesSteps)
+		}
+		if hasFilter && !allowed[cursor.weekday()] {
+			continue
+		}
+		if !emit(cursor) {
+			break
+		}
+	}
+	return nil
+}
+
+func enumWeekly(start wall, byDay []string, interval int, canJump bool, windowStart, horizon wall, emit func(wall) bool) error {
+	// Weeks start Monday (RFC 5545 WKST default). Without BYDAY a WEEKLY
+	// rule expands only DTSTART's weekday; with BYDAY exactly the listed
+	// weekdays — in both cases from DTSTART onward.
+	var allowed [7]bool
+	hasAny := false
+	for _, s := range byDay {
+		b, err := parseByDay(s)
+		if err != nil {
+			return err
+		}
+		allowed[b.weekday] = true
+		hasAny = true
+	}
+	if !hasAny {
+		allowed[start.weekday()] = true
+	}
+	weekStart := start.addDays(-((int(start.weekday()) + 6) % 7)) // Monday of DTSTART's week
+	stepDays := 7 * interval
+	if canJump && windowStart.after(weekStart) {
+		if diff := daysBetween(weekStart, windowStart); diff > 0 {
+			weekStart = weekStart.addDays((diff / stepDays) * stepDays)
+		}
+	}
+	stopped := false
+	for steps := 0; !stopped && !weekStart.after(horizon); weekStart = weekStart.addDays(stepDays) {
+		steps++
+		if steps > maxSeriesSteps {
+			return fmt.Errorf("rrule expansion exceeded %d steps", maxSeriesSteps)
+		}
+		for i := range 7 {
+			candidate := weekStart.addDays(i)
+			if candidate.before(start) {
+				continue
+			}
+			if candidate.after(horizon) {
+				stopped = true
+				break
+			}
+			if !allowed[candidate.weekday()] {
+				continue
+			}
+			if !emit(candidate) {
+				stopped = true
+				break
+			}
+		}
+	}
+	return nil
+}
+
+func enumMonthly(start wall, byDay []string, interval int, canJump bool, windowStart, horizon wall, emit func(wall) bool) error {
+	// Without BYDAY: DTSTART's day-of-month every interval-th month;
+	// months lacking that day skip it (Jan 31 has no Feb 31). With
+	// BYDAY: every listed nth-weekday of the month, chronologically.
+	var rules []byDayRule
+	for _, s := range byDay {
+		b, err := parseByDay(s)
+		if err != nil {
+			return err
+		}
+		rules = append(rules, b)
+	}
+	// The cursor is a (year, month) pair, NOT a wall: AddDate-style
+	// month stepping normalizes Jan 31 → Mar 3, which would silently
+	// corrupt the day-of-month this branch exists to preserve.
+	year, month := start.year, start.month
+	if canJump {
+		diffMonths := (windowStart.year-start.year)*12 + int(windowStart.month) - int(start.month)
+		if diffMonths > 0 {
+			year, month = stepMonth(year, month, (diffMonths/interval)*interval)
+		}
+	}
+	stopped := false
+	for steps := 0; !stopped; year, month = stepMonth(year, month, interval) {
+		steps++
+		if steps > maxSeriesSteps {
+			return fmt.Errorf("rrule expansion exceeded %d steps", maxSeriesSteps)
+		}
+		firstOfMonth := wall{year: year, month: month, day: 1, hour: start.hour, min: start.min}
+		if firstOfMonth.after(horizon) {
+			break
+		}
+		candidates := monthlyCandidates(year, month, start, rules)
+		for _, candidate := range candidates {
+			if candidate.before(start) {
+				continue // before DTSTART: not part of the series
+			}
+			if candidate.after(horizon) {
+				stopped = true
+				break
+			}
+			if !emit(candidate) {
+				stopped = true
+				break
+			}
+		}
+	}
+	return nil
+}
+
+func monthlyCandidates(year int, month time.Month, start wall, rules []byDayRule) []wall {
+	if len(rules) == 0 {
+		if start.day <= daysInMonth(year, month) {
+			return []wall{{
+				year: year, month: month, day: start.day,
+				hour: start.hour, min: start.min,
+			}}
+		}
+		return nil
+	}
+	var candidates []wall
+	for _, b := range rules {
+		candidates = append(candidates, nthWeekdayOfMonth(year, month, b, start.hour, start.min)...)
+	}
+	sort.Slice(candidates, func(i, j int) bool { return candidates[i].before(candidates[j]) })
+	return candidates
 }
 
 // stepMonth advances a (year, month) cursor by n months.

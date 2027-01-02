@@ -3,8 +3,8 @@ package calendar
 import (
 	"fmt"
 	"regexp"
-	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	// Embed the IANA database: the plugin's whole claim is that the SERVER
@@ -48,18 +48,30 @@ import (
 // authority; the regex exists so rejections carry a useful message.
 var zoneNameRE = regexp.MustCompile(`^[A-Za-z0-9_+\-]+(/[A-Za-z0-9_+\-]+)*$`)
 
+// zoneCache caches validated IANA *time.Location pointers by name. Only valid
+// zones are stored so rejected names cannot grow the map unboundedly.
+var zoneCache sync.Map
+
 // loadZone parses and caches an IANA zone name. "UTC" is accepted; "Local"
 // and fixed-offset strings are refused — a calendar anchored to "whatever
 // zone the server process happens to run in" is exactly the silent guess
 // this plugin exists to eliminate.
 func loadZone(name string) (*time.Location, error) {
+	if cached, ok := zoneCache.Load(name); ok {
+		return cached.(*time.Location), nil
+	}
 	if !zoneNameRE.MatchString(name) || len(name) > 64 {
 		return nil, fmt.Errorf("zone %q is not an IANA name", name)
 	}
 	if name == "Local" || strings.HasPrefix(name, "/") {
 		return nil, fmt.Errorf("zone %q is not allowed (server-local zones are a silent guess)", name)
 	}
-	return time.LoadLocation(name)
+	loc, err := time.LoadLocation(name)
+	if err != nil {
+		return nil, err
+	}
+	zoneCache.Store(name, loc)
+	return loc, nil
 }
 
 // resolution says how a wall time mapped onto the zone.
@@ -80,41 +92,65 @@ func resolveWall(w wall, loc *time.Location) (time.Time, resolution) {
 	// Real zone offsets are bounded (±24h) and transitions move the offset by
 	// minutes-to-hours, so nominal±48h observes every offset that could
 	// possibly apply to a candidate within ±24h of nominal.
-	offs := map[int]bool{}
+	var offs [3]int
+	nOffs := 0
 	for _, d := range [3]time.Duration{-48 * time.Hour, 0, 48 * time.Hour} {
 		_, off := nominal.Add(d).In(loc).Zone()
-		offs[off] = true
+		seen := false
+		for i := range nOffs {
+			if offs[i] == off {
+				seen = true
+				break
+			}
+		}
+		if !seen {
+			offs[nOffs] = off
+			nOffs++
+		}
 	}
 
 	// A candidate instant u = nominal − offset is valid iff the zone agrees
 	// that u sits at that offset (self-consistency: reading u's wall clock
 	// back out yields exactly `w`).
-	var valid []time.Time
-	for off := range offs {
+	var valid [3]time.Time
+	nValid := 0
+	for i := range nOffs {
+		off := offs[i]
 		u := nominal.Add(-time.Duration(off) * time.Second)
 		if _, off2 := u.In(loc).Zone(); off2 == off {
-			valid = append(valid, u.UTC())
+			valid[nValid] = u.UTC()
+			nValid++
 		}
 	}
-	sort.Slice(valid, func(i, j int) bool { return valid[i].Before(valid[j]) })
+	if nValid >= 2 && valid[1].Before(valid[0]) {
+		valid[0], valid[1] = valid[1], valid[0]
+	}
+	if nValid == 3 {
+		if valid[2].Before(valid[1]) {
+			valid[1], valid[2] = valid[2], valid[1]
+		}
+		if valid[1].Before(valid[0]) {
+			valid[0], valid[1] = valid[1], valid[0]
+		}
+	}
 
 	switch {
-	case len(valid) >= 2:
+	case nValid >= 2:
 		return valid[0], resAmbiguous // first occurrence
-	case len(valid) == 1:
+	case nValid == 1:
 		return valid[0], resExact
 	default:
 		// Gap: no self-consistent instant. Carry the pre-transition offset —
 		// in a spring-forward the offset INCREASES, so the pre-transition
 		// value is the smallest observed. nominal − min(offsets) lands after
 		// the gap in wall terms (02:30 EST-carried renders as 03:30 EDT).
-		min := 1 << 30
-		for off := range offs {
-			if off < min {
-				min = off
+		minOff := offs[0]
+		for i := 1; i < nOffs; i++ {
+			if offs[i] < minOff {
+				minOff = offs[i]
 			}
 		}
-		return nominal.Add(-time.Duration(min) * time.Second).UTC(), resGap
+		return nominal.Add(-time.Duration(minOff) * time.Second).UTC(), resGap
 	}
 }
 

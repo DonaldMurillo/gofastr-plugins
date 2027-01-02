@@ -5,7 +5,8 @@
   "type": "module",
   "scripts": {
     "build": "npm run typecheck && node build.mjs",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "test": "node --test \"test/**/*.test.ts\""
   },
   "dependencies": {
     "sql.js": "^1.13.0"

@@ -31,6 +31,9 @@
 // query produced more. A query that throws posts sqlnb/error and leaves the
 // last good result table visible — an error must not erase evidence.
 
+import { runStatements } from "./run";
+import type { RunResult, SqlDatabase } from "./run";
+
 // --- identity (must agree with the Go plugin and the host adapter) --------
 
 const PLUGIN_VERSION = "0.1.0";
@@ -45,13 +48,6 @@ const SAMPLE_TOKENS = ["--color-surface", "--color-text", "--color-border"];
 // sql-wasm.js is a classic <script> loaded BEFORE this bundle; it defines a
 // global initSqlJs. sql.js ships no .d.ts, so the surface used here is
 // declared locally (the pdf worker-shim.d.ts pattern, inlined).
-
-/** Minimal surface of sql.js's Database used by this frame. */
-interface SqlDatabase {
-  exec(sql: string): { columns: string[]; values: unknown[][] }[];
-  run(sql: string): void;
-  close(): void;
-}
 
 interface SqlJsStatic {
   Database: new (data?: ArrayLike<number> | null) => SqlDatabase;
@@ -205,6 +201,7 @@ function sampleAppliedTokens(names: string[]): Record<string, string> {
 
 let db: SqlDatabase | null = null;
 let engineReady = false;
+let lastSchema: string | null = null;
 let messageListener: ((event: MessageEvent) => void) | null = null;
 /** UI query ids are negative so they can never collide with host ids. */
 let uiQuerySeq = 0;
@@ -270,6 +267,7 @@ async function handleSqlnbInit(params: unknown): Promise<void> {
   }
 
   engineReady = true;
+  lastSchema = null;
   refreshSchema();
   let sqliteVersion = "";
   if (db) {
@@ -297,23 +295,9 @@ function runQuery(id: number, sql: string): void {
     return;
   }
   const t0 = now();
-  let columns: string[] = [];
-  let rows: unknown[][] = [];
+  let result: RunResult;
   try {
-    const sets = db.exec(sql);
-    // Show the LAST statement's result set: notebook convention (the final
-    // output of a multi-statement paste is the interesting one), and a
-    // no-row statement (CREATE/INSERT) naturally leaves columns empty.
-    // sql.js caveat: exec() emits NO entry for a SELECT that returns zero
-    // rows, so "0-row SELECT" and "no result set" are indistinguishable
-    // here — both post columns: [] (an e2e wanting headers must query
-    // something with rows).
-    for (const set of sets) {
-      if (set && Array.isArray(set.columns)) {
-        columns = set.columns.map(String);
-        rows = set.values;
-      }
-    }
+    result = runStatements(db, sql, MAX_ROWS);
   } catch (err) {
     // Thrown SQL error: report, and LEAVE the last good result standing.
     const message = String((err as { message?: unknown })?.message ?? err);
@@ -321,17 +305,13 @@ function runQuery(id: number, sql: string): void {
     showError(message);
     return;
   }
-  const truncated = rows.length > MAX_ROWS;
-  const shown = rows.slice(0, MAX_ROWS);
   const ms = Math.round(now() - t0);
+  const { columns, rows: shown, truncated } = result;
 
   renderResult(columns, shown, truncated, ms);
   if (errorEl) errorEl.hidden = true;
 
-  // The sidebar is this notebook's only map of the database, and DDL is
-  // ordinary in one: CREATE TABLE used to leave it showing the seed forever,
-  // because refreshSchema ran once at boot and never again. Two small queries
-  // against an in-memory database, and only after a statement that succeeded.
+  // Rebuilds the sidebar only when the schema changed.
   refreshSchema();
 
   sendEvent("sqlnb/result", {
@@ -416,9 +396,18 @@ function renderResult(columns: string[], rows: unknown[][], truncated: boolean, 
   resultEl.appendChild(table);
 }
 
-/** Rebuild the schema sidebar from sqlite_master + PRAGMA table_info. */
+/** Rebuild the schema sidebar from sqlite_master + PRAGMA table_info, unless
+ *  the schema is the one already shown. Compares the schema itself: PRAGMA
+ *  schema_version repeats after a ROLLBACK. */
 function refreshSchema(): void {
   if (!db || !tablesEl) return;
+  let schema: string | null = null;
+  try {
+    schema = JSON.stringify(db.exec("SELECT type, name, sql FROM sqlite_master"));
+    if (schema === lastSchema) return;
+  } catch {
+    // Fall through: the read below reports the same failure.
+  }
   interface TableSchema {
     name: string;
     cols: { name: string; type: string; pk: boolean }[];
@@ -444,6 +433,7 @@ function refreshSchema(): void {
   } catch {
     return; // schema read failed; keep whatever is rendered
   }
+  lastSchema = schema;
   tablesEl.textContent = "";
   if (tables.length === 0) {
     const hint = document.createElement("div");
@@ -518,6 +508,7 @@ function handleTeardown(): Record<string, never> {
     }
     db = null;
   }
+  lastSchema = null;
   if (messageListener) {
     window.removeEventListener("message", messageListener);
     messageListener = null;
