@@ -15,6 +15,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -32,6 +33,25 @@ const strictLatencyMS = 16.0
 // strict gate runs on the full editor in Worker I's suite).
 const hardCeilingMS = 50.0
 
+var (
+	sharedChromeOnce sync.Once
+	sharedChromeRoot context.Context
+	sharedChromeErr  error
+	sharedChromeKill context.CancelFunc
+	sharedAllocKill  context.CancelFunc
+)
+
+func TestMain(m *testing.M) {
+	code := m.Run()
+	if sharedChromeKill != nil {
+		sharedChromeKill()
+	}
+	if sharedAllocKill != nil {
+		sharedAllocKill()
+	}
+	os.Exit(code)
+}
+
 func startServer(t *testing.T) *httptest.Server {
 	t.Helper()
 	app, err := newApp()
@@ -41,48 +61,62 @@ func startServer(t *testing.T) *httptest.Server {
 	return httptest.NewServer(app.Router())
 }
 
+// newChrome returns a fresh tab in the package-shared headless Chrome process.
+// Sharing one browser across tests avoids 6+ cold Chrome launches while keeping
+// each test isolated in its own tab + httptest.Server.
 func newChrome(t *testing.T) (context.Context, context.CancelFunc) {
 	t.Helper()
-	allocCtx, cancelAlloc := chromedp.NewExecAllocator(context.Background(),
-		append(chromedp.DefaultExecAllocatorOptions[:],
-			chromedp.Flag("headless", true),
-			chromedp.Flag("disable-gpu", true),
-			chromedp.Flag("no-sandbox", true),
-			// Run the sandboxed iframe IN-PROCESS so CDP synthetic mouse/key
-			// events route into it. This is a test-harness concern only: the
-			// frame's opaque origin (from sandbox="allow-scripts") — and thus
-			// every isolation assertion below — is unaffected by process model.
-			chromedp.Flag("disable-site-isolation-trials", true),
-			chromedp.Flag("disable-features", "IsolateOrigins,site-per-process"),
-			// chromedp waits 20s by default for Chrome to print its DevTools
-			// websocket URL, and a cold start on a loaded CI runner misses
-			// that. It surfaces as "chrome start (is Chrome installed?):
-			// websocket url timeout reached" — which reads like a missing
-			// dependency and is not: the workflow installs Chrome with
-			// setup-chrome and runs `google-chrome --version` right before
-			// these tests. main has gone red on it intermittently.
-			//
-			// A genuinely missing binary still fails, and fast: exec of a
-			// nonexistent Chrome errors immediately rather than waiting out
-			// this timeout. So raising it absorbs slow starts without hiding
-			// the failure the message describes.
-			chromedp.WSURLReadTimeout(90*time.Second),
-			// Headless Chrome defaults to a 756x413 window, which is shorter
-			// than any real one and puts anything below a demo page's hero
-			// out of view. A frame that is never painted never gets a
-			// requestAnimationFrame, so plugins that render on one silently
-			// do nothing there (#25). Emulate a real viewport instead.
-			chromedp.WindowSize(1280, 900),
-		)...,
-	)
-	ctx, cancelCtx := chromedp.NewContext(allocCtx)
-	// Warm up the browser so the first Run has a live target.
-	if err := chromedp.Do(ctx); err != nil {
-		cancelCtx()
-		cancelAlloc()
-		t.Fatalf("chrome start (is Chrome installed?): %v", err)
+	sharedChromeOnce.Do(func() {
+		allocCtx, cancelAlloc := chromedp.NewExecAllocator(context.Background(),
+			append(chromedp.DefaultExecAllocatorOptions[:],
+				chromedp.Flag("headless", true),
+				chromedp.Flag("disable-gpu", true),
+				chromedp.Flag("no-sandbox", true),
+				chromedp.Flag("disable-background-timer-throttling", true),
+				chromedp.Flag("disable-renderer-backgrounding", true),
+				chromedp.Flag("disable-backgrounding-occluded-windows", true),
+				// Run the sandboxed iframe IN-PROCESS so CDP synthetic mouse/key
+				// events route into it. This is a test-harness concern only: the
+				// frame's opaque origin (from sandbox="allow-scripts") — and thus
+				// every isolation assertion below — is unaffected by process model.
+				chromedp.Flag("disable-site-isolation-trials", true),
+				chromedp.Flag("disable-features", "IsolateOrigins,site-per-process"),
+				// chromedp waits 20s by default for Chrome to print its DevTools
+				// websocket URL, and a cold start on a loaded CI runner misses
+				// that. It surfaces as "chrome start (is Chrome installed?):
+				// websocket url timeout reached" — which reads like a missing
+				// dependency and is not: the workflow installs Chrome with
+				// setup-chrome and runs `google-chrome --version` right before
+				// these tests. main has gone red on it intermittently.
+				//
+				// A genuinely missing binary still fails, and fast: exec of a
+				// nonexistent Chrome errors immediately rather than waiting out
+				// this timeout. So raising it absorbs slow starts without hiding
+				// the failure the message describes.
+				chromedp.WSURLReadTimeout(90*time.Second),
+				// Headless Chrome defaults to a 756x413 window, which is shorter
+				// than any real one and puts anything below a demo page's hero
+				// out of view. A frame that is never painted never gets a
+				// requestAnimationFrame, so plugins that render on one silently
+				// do nothing there (#25). Emulate a real viewport instead.
+				chromedp.WindowSize(1280, 900),
+			)...,
+		)
+		browserCtx, cancelBrowser := chromedp.NewContext(allocCtx)
+		// Warm up the browser so the first tab has a live target.
+		if err := chromedp.Do(browserCtx); err != nil {
+			cancelBrowser()
+			cancelAlloc()
+			sharedChromeErr = err
+			return
+		}
+		sharedChromeRoot, sharedChromeKill, sharedAllocKill = browserCtx, cancelBrowser, cancelAlloc
+	})
+	if sharedChromeErr != nil {
+		t.Fatalf("chrome start (is Chrome installed?): %v", sharedChromeErr)
 	}
-	return ctx, func() { cancelCtx(); cancelAlloc() }
+	tabCtx, cancelTab := chromedp.NewContext(sharedChromeRoot)
+	return tabCtx, cancelTab
 }
 
 // evalJSON evaluates expr in the PARENT frame and unmarshals the result.

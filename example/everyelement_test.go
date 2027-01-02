@@ -79,6 +79,7 @@ var everyElementDoc = `{"type":"doc","content":[
 // ACCEPTED the doc (round-tripped every node type back through the boundary), so
 // a rejected/lossy doc fails even without a human looking at the pixels.
 func TestEveryElement(t *testing.T) {
+	t.Parallel()
 	// Screenshots are opt-in (SHOTS_DIR); the round-trip + frame-grew assertions
 	// below run every time — they guard the toggle-toDOM crash and the resize
 	// px-unit bug that this pass uncovered.

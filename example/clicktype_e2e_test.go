@@ -13,6 +13,7 @@ import (
 // guard for the bug where the .ProseMirror editable didn't fill the box, so
 // clicking below the first line missed it and nothing focused → couldn't type.
 func TestClickAnywhereToType(t *testing.T) {
+	t.Parallel()
 	app, err := newApp()
 	if err != nil {
 		t.Fatal(err)

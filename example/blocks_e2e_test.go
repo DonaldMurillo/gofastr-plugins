@@ -14,6 +14,7 @@ import (
 // the frame turn typed text into real heading + list nodes, which serialize into
 // the canonical block-JSON the host mirrors into its hidden field.
 func TestFullEditorBlocks(t *testing.T) {
+	t.Parallel()
 	app, err := newApp()
 	if err != nil {
 		t.Fatal(err)

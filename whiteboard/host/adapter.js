@@ -190,12 +190,41 @@
     );
   }
 
+  function removePageListeners(s) {
+    if (s.onPageHide) {
+      window.removeEventListener("pagehide", s.onPageHide);
+      s.onPageHide = null;
+    }
+    if (s.onPageShow) {
+      window.removeEventListener("pageshow", s.onPageShow);
+      s.onPageShow = null;
+    }
+  }
+
+  function teardown(s) {
+    var was = s.es;
+    s.es = null;
+    s.connected = false;
+    s.suspendedOnPageHide = false;
+    s.participants = 0;
+    if (was) was.close();
+    removePageListeners(s);
+    if (firstSession === s) firstSession = null;
+    mirror(s);
+  }
+
   function connect(s) {
+    if (!s.api.iframe.isConnected) {
+      teardown(s);
+      return;
+    }
     if (!s.syncEnabled || s.es) return;
     var es = new EventSource(STREAM_URL + "?docId=" + encodeURIComponent(s.docId));
     s.es = es;
 
     es.addEventListener("hello", function (e) {
+      if (s.es !== es) return;
+      if (!s.api.iframe.isConnected) { teardown(s); return; }
       var d = {};
       try { d = JSON.parse(e.data); } catch (err) { /* drop malformed */ }
       s.pid = d.pid || "";
@@ -209,6 +238,8 @@
     });
 
     es.addEventListener("sync", function (e) {
+      if (s.es !== es) return;
+      if (!s.api.iframe.isConnected) { teardown(s); return; }
       var bytes = b64decode(e.data);
       s.recv.updates += 1;
       s.recv.bytes += bytes.byteLength;
@@ -219,6 +250,8 @@
     });
 
     es.addEventListener("presence", function (e) {
+      if (s.es !== es) return;
+      if (!s.api.iframe.isConnected) { teardown(s); return; }
       var d = {};
       try { d = JSON.parse(e.data); } catch (err) { return; }
       s.api.sendEvent("presenceApply", {
@@ -227,6 +260,8 @@
     });
 
     es.addEventListener("participants", function (e) {
+      if (s.es !== es) return;
+      if (!s.api.iframe.isConnected) { teardown(s); return; }
       var d = {};
       try { d = JSON.parse(e.data); } catch (err) { return; }
       s.participants = d.count || 0;
@@ -234,6 +269,8 @@
     });
 
     es.onerror = function () {
+      if (s.es !== es) return;
+      if (!s.api.iframe.isConnected) { teardown(s); return; }
       // A dropped stream is a DEMO EVENT here, not a failure to hide: mark
       // offline and stop. Reconnection is explicit (the demo control or a
       // page reload), which is what makes the offline-drawing → converge
@@ -245,15 +282,48 @@
       if (was) was.close();
       pushStatus(s);
     };
+    if (!s.onPageHide) {
+      s.onPageHide = function (ev) {
+        if (!s.api.iframe.isConnected) {
+          teardown(s);
+          return;
+        }
+        var cur = s.es;
+        s.es = null;
+        s.connected = false;
+        s.suspendedOnPageHide = !!(cur && ev && ev.persisted);
+        if (cur) cur.close();
+        if (!ev || !ev.persisted) removePageListeners(s);
+      };
+      s.onPageShow = function (ev) {
+        if (!s.api.iframe.isConnected) {
+          teardown(s);
+          return;
+        }
+        if (ev && ev.persisted && s.suspendedOnPageHide && !s.es && s.syncEnabled && s.docId) {
+          s.suspendedOnPageHide = false;
+          connect(s);
+        }
+      };
+      window.addEventListener("pagehide", s.onPageHide);
+      window.addEventListener("pageshow", s.onPageShow);
+    }
   }
 
   function disconnect(s) {
     var was = s.es;
     s.es = null;
     s.connected = false;
+    s.suspendedOnPageHide = false;
     s.participants = 0;
     if (was) was.close();
-    pushStatus(s);
+    removePageListeners(s);
+    if (s.api.iframe.isConnected) {
+      pushStatus(s);
+    } else {
+      if (firstSession === s) firstSession = null;
+      mirror(s);
+    }
   }
 
   // --- demo control (the drop/reconnect affordance) ------------------------------
@@ -291,7 +361,7 @@
     onEvent: function (method, params, api) {
       params = params || {};
       var s = session(api);
-      if (!firstSession) firstSession = s;
+      if (!firstSession || !firstSession.api.iframe.isConnected) firstSession = s;
 
       switch (method) {
         case "ready":

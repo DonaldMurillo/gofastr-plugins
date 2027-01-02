@@ -40,6 +40,7 @@ func pressEnter(ctx context.Context) error {
 // them. It asserts on the canonical block-JSON that crosses the boundary —
 // proving the editor UI (not just plain typing) works end to end.
 func TestEditorUIGestures(t *testing.T) {
+	t.Parallel()
 	app, err := newApp()
 	if err != nil {
 		t.Fatal(err)

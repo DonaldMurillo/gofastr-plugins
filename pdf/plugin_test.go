@@ -204,44 +204,75 @@ func (c *consoleCapture) handle(ev interface{}) {
 	}
 }
 
-// newChrome mirrors example/smoke_test.go's allocator flags. The two
-// disable-features flags are REQUIRED to drive the opaque OOPIF with chromedp's
-// synthetic events (the frame's opaque origin is unaffected — harness-only).
+var (
+	sharedChromeOnce sync.Once
+	sharedChromeRoot context.Context
+	sharedChromeErr  error
+	sharedChromeKill context.CancelFunc
+	sharedAllocKill  context.CancelFunc
+)
+
+func TestMain(m *testing.M) {
+	code := m.Run()
+	if sharedChromeKill != nil {
+		sharedChromeKill()
+	}
+	if sharedAllocKill != nil {
+		sharedAllocKill()
+	}
+	os.Exit(code)
+}
+
+// newChrome returns a fresh tab in the package-shared headless Chrome process,
+// mirroring example/smoke_test.go's allocator flags. The two disable-features
+// flags are REQUIRED to drive the opaque OOPIF with chromedp's synthetic events
+// (the frame's opaque origin is unaffected — harness-only).
 func newChrome(t *testing.T) (context.Context, context.CancelFunc) {
 	t.Helper()
-	allocCtx, cancelAlloc := chromedp.NewExecAllocator(context.Background(),
-		append(chromedp.DefaultExecAllocatorOptions[:],
-			chromedp.Flag("headless", true),
-			chromedp.Flag("disable-gpu", true),
-			chromedp.Flag("no-sandbox", true),
-			chromedp.Flag("disable-site-isolation-trials", true),
-			chromedp.Flag("disable-features", "IsolateOrigins,site-per-process"),
-			// Headless Chrome's default window is 756x413. At that height any
-			// demo page with a hero taller than ~400px pushes the mount fully
-			// below the fold, and pdf.js does not render an offscreen frame:
-			// its render task advances on requestAnimationFrame, which a frame
-			// that is never painted never gets. The frame still boots and the
-			// bridge still works, so the failure looks like a hang with an
-			// empty console — which cost two demo-page rewrites before the
-			// diagnostics dumped the geometry (#25). Emulate a real viewport.
-			chromedp.WindowSize(1280, 900),
-			chromedp.WSURLReadTimeout(90*time.Second),
-			// Same reason as example/smoke_test.go and posthog/e2e_test.go:
-			// chromedp waits 20s by default for Chrome to print its DevTools
-			// websocket URL, and a cold start on a loaded CI runner misses it.
-			// It surfaces as "chrome start (is Chrome installed?)", which reads
-			// like a missing dependency and is not — the workflow installs
-			// Chrome and runs `google-chrome --version` immediately before.
-			// A genuinely missing binary still fails fast.
-		)...,
-	)
-	ctx, cancelCtx := chromedp.NewContext(allocCtx)
-	if err := chromedp.Do(ctx); err != nil {
-		cancelCtx()
-		cancelAlloc()
-		t.Fatalf("chrome start (is Chrome installed?): %v", err)
+	sharedChromeOnce.Do(func() {
+		allocCtx, cancelAlloc := chromedp.NewExecAllocator(context.Background(),
+			append(chromedp.DefaultExecAllocatorOptions[:],
+				chromedp.Flag("headless", true),
+				chromedp.Flag("disable-gpu", true),
+				chromedp.Flag("no-sandbox", true),
+				chromedp.Flag("disable-background-timer-throttling", true),
+				chromedp.Flag("disable-renderer-backgrounding", true),
+				chromedp.Flag("disable-backgrounding-occluded-windows", true),
+				chromedp.Flag("disable-site-isolation-trials", true),
+				chromedp.Flag("disable-features", "IsolateOrigins,site-per-process"),
+				// Headless Chrome's default window is 756x413. At that height any
+				// demo page with a hero taller than ~400px pushes the mount fully
+				// below the fold, and pdf.js does not render an offscreen frame:
+				// its render task advances on requestAnimationFrame, which a frame
+				// that is never painted never gets. The frame still boots and the
+				// bridge still works, so the failure looks like a hang with an
+				// empty console — which cost two demo-page rewrites before the
+				// diagnostics dumped the geometry (#25). Emulate a real viewport.
+				chromedp.WindowSize(1280, 900),
+				chromedp.WSURLReadTimeout(90*time.Second),
+				// Same reason as example/smoke_test.go and posthog/e2e_test.go:
+				// chromedp waits 20s by default for Chrome to print its DevTools
+				// websocket URL, and a cold start on a loaded CI runner misses it.
+				// It surfaces as "chrome start (is Chrome installed?)", which reads
+				// like a missing dependency and is not — the workflow installs
+				// Chrome and runs `google-chrome --version` immediately before.
+				// A genuinely missing binary still fails fast.
+			)...,
+		)
+		browserCtx, cancelBrowser := chromedp.NewContext(allocCtx)
+		if err := chromedp.Do(browserCtx); err != nil {
+			cancelBrowser()
+			cancelAlloc()
+			sharedChromeErr = err
+			return
+		}
+		sharedChromeRoot, sharedChromeKill, sharedAllocKill = browserCtx, cancelBrowser, cancelAlloc
+	})
+	if sharedChromeErr != nil {
+		t.Fatalf("chrome start (is Chrome installed?): %v", sharedChromeErr)
 	}
-	return ctx, func() { cancelCtx(); cancelAlloc() }
+	tabCtx, cancelTab := chromedp.NewContext(sharedChromeRoot)
+	return tabCtx, cancelTab
 }
 
 func remoteArgsToText(args []*runtime.RemoteObject) string {
@@ -274,6 +305,7 @@ func remoteArgsToText(args []*runtime.RemoteObject) string {
 // errors and ZERO CSP violations, the bridged bytes produce a non-blank canvas,
 // and the extracted text layer contains the secret.
 func TestRenderInOpaqueFrame(t *testing.T) {
+	t.Parallel()
 	app, _ := newTestApp(t, WithDevGrantAll(), WithDemoPage())
 	srv := httptest.NewServer(app.Router())
 	defer srv.Close()

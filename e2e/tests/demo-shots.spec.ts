@@ -20,6 +20,13 @@ const SHOTS = process.env.SHOTS === "1";
 const DIR = "shots";
 const RECIPE_SET = new Set(RECIPES);
 
+const RAW_SHOT_SLUGS = (process.env.SHOT_SLUGS || "").trim();
+const TARGET_PAGES: string[] = RAW_SHOT_SLUGS
+  ? [...new Set(RAW_SHOT_SLUGS.split(/[\s,]+/).map((s) => s.trim()).filter(Boolean))].filter((s) =>
+      PAGES.includes(s),
+    )
+  : PAGES;
+
 test.skip(!SHOTS, "screenshot capture is opt-in: SHOTS=1 npm run shots");
 test.describe.configure({ mode: "parallel" });
 
@@ -46,6 +53,15 @@ function routeFor(slug: string): string {
   return RECIPE_SET.has(slug) ? `/recipes/${slug}` : `/${slug}`;
 }
 
+async function twoFrames(page: Page): Promise<void> {
+  await page.evaluate(
+    () =>
+      new Promise<void>((resolve) =>
+        requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+      ),
+  );
+}
+
 /**
  * Wait for the plugin to be up, generically.
  *
@@ -59,8 +75,11 @@ async function settle(page: Page): Promise<void> {
   await page
     .waitForFunction(
       () => {
-        const f = document.querySelector("iframe[sandbox]") as (HTMLIFrameElement & { __pluginReady?: boolean }) | null;
-        return !f || f.__pluginReady === true;
+        const f = document.querySelector("iframe[sandbox]") as
+          | (HTMLIFrameElement & { __pluginReady?: boolean; __pluginTheme?: { scheme?: string } })
+          | null;
+        if (!f) return true;
+        return f.__pluginReady === true;
       },
       undefined,
       { timeout: 20_000 }
@@ -68,7 +87,27 @@ async function settle(page: Page): Promise<void> {
     .catch(() => {
       /* captured as-is; see above */
     });
-  await page.waitForTimeout(450);
+  await twoFrames(page);
+}
+
+async function waitForSchemeBridge(page: Page, scheme: "light" | "dark"): Promise<void> {
+  await page
+    .waitForFunction(
+      (want) => document.documentElement.dataset.colorScheme === want,
+      scheme,
+      { timeout: 3_000 }
+    )
+    .catch(() => {
+      /* best effort */
+    });
+  if (await page.locator("iframe[sandbox]").count()) {
+    await expect(page.frameLocator("iframe[sandbox]").first().locator("html"))
+      .toHaveAttribute("data-color-scheme", scheme, { timeout: 3_000 })
+      .catch(() => {
+        /* best effort: some frames may not mirror data-color-scheme */
+      });
+  }
+  await twoFrames(page);
 }
 
 async function applyScheme(page: Page, scheme: "light" | "dark"): Promise<void> {
@@ -90,7 +129,7 @@ async function applyScheme(page: Page, scheme: "light" | "dark"): Promise<void> 
           document.documentElement.dataset.colorScheme = s;
         }, scheme);
       });
-    await page.waitForTimeout(450); // token re-bridge into the frame
+    await waitForSchemeBridge(page, scheme);
   } else {
     await page.evaluate((s) => {
       document.documentElement.dataset.colorScheme = s;
@@ -98,11 +137,11 @@ async function applyScheme(page: Page, scheme: "light" | "dark"): Promise<void> 
         document.documentElement.setAttribute("data-theme", s);
       }
     }, scheme);
-    await page.waitForTimeout(150);
+    await twoFrames(page);
   }
 }
 
-for (const slug of PAGES) {
+for (const slug of TARGET_PAGES) {
   test(`shots: ${slug}`, async ({ page }) => {
     test.setTimeout(120_000);
     const route = routeFor(slug);
@@ -118,9 +157,10 @@ for (const slug of PAGES) {
     // 390px, where the real defects have been: a frame height that fits a
     // toolbar and no content, controls that wrap into a column, cards that
     // stop stacking. The design standard names this width specifically.
+    // Resize in-place (avoids a full second page reload & bundle boot) and
+    // give responsive layouts / sandboxed resize observers two frames to settle.
     await page.setViewportSize({ width: 390, height: 844 });
-    await page.goto(route);
-    await settle(page);
+    await twoFrames(page);
     await page.screenshot({ path: `${DIR}/demo-${slug}-mobile.png`, fullPage: true });
   });
 }

@@ -65,7 +65,7 @@ const trustedDemoPage = `<!doctype html>
         <span class="editor-mode">trusted · in-page</span>
       </div>
       <div class="gofastr-richtext-trusted">
-        <div id="trusted-editor" class="richtext-root"></div>
+        <div id="trusted-editor" class="richtext-root" data-doc-id="%s"></div>
       </div>
     </section>
     <input type="hidden" name="body_json" value="">
@@ -117,13 +117,15 @@ const trustedDemoPage = `<!doctype html>
 
   var SAVE_URL = form ? form.getAttribute('action') : '/__gofastr/plugin/richtext/save';
   var UPLOAD_URL = '/__gofastr/plugin/richtext/upload';
+  var editorEl = document.getElementById('trusted-editor');
+  var DOC_ID = (editorEl && editorEl.getAttribute('data-doc-id')) || 'demo';
   var docEl = document.getElementById('richtext-trusted-doc');
   var initialDoc = null;
   try { initialDoc = JSON.parse(docEl ? docEl.textContent || 'null' : 'null'); } catch (e) { initialDoc = null; }
 
   function field(name) { return form ? form.querySelector('input[name="' + name + '"]') : null; }
 
-  var api = window.__gofastrRichText.mountTrusted(document.getElementById('trusted-editor'), {
+  var api = window.__gofastrRichText.mountTrusted(editorEl, {
     onEvent: function (method, params) {
       params = params || {};
       switch (method) {
@@ -142,7 +144,7 @@ const trustedDemoPage = `<!doctype html>
             method: 'POST',
             credentials: 'same-origin',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ docId: 'demo', doc: params.doc, markdown: params.markdown, schemaVersion: 'richtext-v1' })
+            body: JSON.stringify({ docId: DOC_ID, doc: params.doc, markdown: params.markdown, schemaVersion: 'richtext-v1' })
           }).then(function (resp) {
             // Same rule as host/broker.js: fetch does not reject on 4xx/5xx, so
             // relay the outcome (esp. 409) to the editor instead of dropping it.
@@ -187,10 +189,12 @@ const trustedDemoPage = `<!doctype html>
 
 // renderTrustedDemo builds the frameless demo page. The last-saved doc (if
 // any) is embedded as JSON so a reload round-trips it — both demos share the
-// same persisted "demo" doc; first-ever load gets the welcome document.
+// same persisted "demo" doc by default (or ?doc=<id> when supplied);
+// first-ever load gets the welcome document.
 func (p *Plugin) renderTrustedDemo(r *http.Request) render.HTML {
 	tokens := demoTheme().CSSCustomProperties()
-	docJSON, ok := p.LoadDoc(r.Context(), defaultDocID)
+	docID := demoDocID(r)
+	docJSON, ok := p.LoadDoc(r.Context(), docID)
 	if !ok || strings.TrimSpace(docJSON) == "" {
 		docJSON = welcomeDoc
 	}
@@ -199,6 +203,6 @@ func (p *Plugin) renderTrustedDemo(r *http.Request) render.HTML {
 	// Placeholder splice AFTER formatting for the "%"-bearing shell CSS
 	// (see renderDemo).
 	frame := composeFrame()
-	page := fmt.Sprintf(trustedDemoPage, schemeFromCookie(r), tokens, frame.scopedCSSURL, SaveURL, Version, docJSON, frame.inlineJSURL)
+	page := fmt.Sprintf(trustedDemoPage, schemeFromCookie(r), tokens, frame.scopedCSSURL, SaveURL, docID, Version, docJSON, frame.inlineJSURL)
 	return render.HTML(strings.Replace(page, "{{SHELL_CSS}}", demoShellCSS, 1))
 }

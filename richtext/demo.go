@@ -349,17 +349,35 @@ func (p *Plugin) renderReadPage(r *http.Request, body render.HTML) render.HTML {
 	return render.HTML(strings.Replace(page, "{{SHELL_CSS}}", demoShellCSS, 1))
 }
 
+// demoDocID reads an optional ?doc=<id> override so parallel E2E tests (such as
+// a11y) can isolate their document from the default "demo" doc. Only safe
+// identifier characters are accepted; anything else falls back to defaultDocID.
+func demoDocID(r *http.Request) string {
+	id := strings.TrimSpace(r.URL.Query().Get("doc"))
+	if id == "" || len(id) > 64 {
+		return defaultDocID
+	}
+	for i := 0; i < len(id); i++ {
+		c := id[i]
+		if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_' || c == '.') {
+			return defaultDocID
+		}
+	}
+	return id
+}
+
 // renderDemo builds the self-contained demo page. The last-saved doc (if any)
 // is server-rendered into the mount marker so a reload round-trips the JSON;
 // first-ever load gets the welcome/feature-tour document instead of an empty
 // paragraph.
 func (p *Plugin) renderDemo(r *http.Request) render.HTML {
 	tokens := demoTheme().CSSCustomProperties()
-	doc, ok := p.LoadDoc(r.Context(), defaultDocID)
+	docID := demoDocID(r)
+	doc, ok := p.LoadDoc(r.Context(), docID)
 	if !ok {
 		doc = welcomeDoc
 	}
-	mount := Mount(MountConfig{DocID: defaultDocID, Doc: doc})
+	mount := Mount(MountConfig{DocID: docID, Doc: doc})
 	// The shell CSS contains literal "%" (color-mix percentages), so it is
 	// spliced AFTER formatting — Sprintf must never see it as format input.
 	page := fmt.Sprintf(demoPage, schemeFromCookie(r), tokens, SaveURL, string(mount), Version, pluginhost.BrokerScriptURL, BrokerScriptURL)

@@ -80,26 +80,71 @@ export async function pipeline(task, model, opts) {
 }
 `
 
-func newChromeContext(t *testing.T, extraFlags ...chromedp.ExecAllocatorOption) (context.Context, context.CancelFunc) {
-	t.Helper()
-	opts := append(chromedp.DefaultExecAllocatorOptions[:],
+var (
+	speechChromeOnce sync.Once
+	speechChromeRoot context.Context
+	speechChromeErr  error
+	speechChromeKill context.CancelFunc
+	speechAllocKill  context.CancelFunc
+)
+
+func closeSharedSpeechChrome() {
+	if speechChromeKill != nil {
+		speechChromeKill()
+	}
+	if speechAllocKill != nil {
+		speechAllocKill()
+	}
+}
+
+func defaultSpeechChromeOpts() []chromedp.ExecAllocatorOption {
+	return append(chromedp.DefaultExecAllocatorOptions[:],
 		chromedp.WSURLReadTimeout(60*time.Second),
 		chromedp.WindowSize(1280, 900),
 		chromedp.Flag("headless", true),
 		chromedp.Flag("disable-gpu", true),
 		chromedp.Flag("no-sandbox", true),
+		chromedp.Flag("disable-background-timer-throttling", true),
+		chromedp.Flag("disable-renderer-backgrounding", true),
+		chromedp.Flag("disable-backgrounding-occluded-windows", true),
 		chromedp.Flag("use-fake-ui-for-media-stream", true),
 		chromedp.Flag("use-fake-device-for-media-stream", true),
 		chromedp.Flag("autoplay-policy", "no-user-gesture-required"),
 	)
-	opts = append(opts, extraFlags...)
-	allocCtx, allocCancel := chromedp.NewExecAllocator(context.Background(), opts...)
-	ctx, cancel := chromedp.NewContext(allocCtx)
-	timeoutCtx, timeoutCancel := context.WithTimeout(ctx, 90*time.Second)
+}
+
+func newChromeContext(t *testing.T, extraFlags ...chromedp.ExecAllocatorOption) (context.Context, context.CancelFunc) {
+	t.Helper()
+	if len(extraFlags) > 0 {
+		opts := append(defaultSpeechChromeOpts(), extraFlags...)
+		allocCtx, allocCancel := chromedp.NewExecAllocator(context.Background(), opts...)
+		ctx, cancel := chromedp.NewContext(allocCtx)
+		timeoutCtx, timeoutCancel := context.WithTimeout(ctx, 90*time.Second)
+		return timeoutCtx, func() {
+			timeoutCancel()
+			cancel()
+			allocCancel()
+		}
+	}
+	speechChromeOnce.Do(func() {
+		allocCtx, allocCancel := chromedp.NewExecAllocator(context.Background(), defaultSpeechChromeOpts()...)
+		browserCtx, browserCancel := chromedp.NewContext(allocCtx)
+		if err := chromedp.Do(browserCtx); err != nil {
+			browserCancel()
+			allocCancel()
+			speechChromeErr = err
+			return
+		}
+		speechChromeRoot, speechChromeKill, speechAllocKill = browserCtx, browserCancel, allocCancel
+	})
+	if speechChromeErr != nil {
+		t.Fatalf("shared chrome start: %v", speechChromeErr)
+	}
+	tabCtx, tabCancel := chromedp.NewContext(speechChromeRoot)
+	timeoutCtx, timeoutCancel := context.WithTimeout(tabCtx, 90*time.Second)
 	return timeoutCtx, func() {
 		timeoutCancel()
-		cancel()
-		allocCancel()
+		tabCancel()
 	}
 }
 

@@ -111,6 +111,7 @@ func ctrlKey(ctx context.Context, t *testing.T, letter, command string) {
 
 // TestArticleField writes, saves and edits an article through a generated form.
 func TestArticleField(t *testing.T) {
+	t.Parallel()
 	srv, db := startArticles(t)
 	ctx, cancel := newChrome(t)
 	defer cancel()
