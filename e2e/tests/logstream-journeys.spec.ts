@@ -44,6 +44,12 @@ type Mirror = HTMLIFrameElement & {
   // adapter's own state so a wedged frame cannot hide the round trip.
   __logstreamNotices?: number;
   __logstreamAcks?: number;
+  __logstreamReconnects?: number;
+  __logstreamState?: {
+    closed: boolean;
+    open(): void;
+    close(ev?: Event): void;
+  };
   __logstreamStats?: {
     lastSeq: number;
     rendered: number;
@@ -453,6 +459,114 @@ test("pause still works after the page comes back from the back/forward cache", 
 
   await page.click("#ls-btn-pause");
   await expect.poll(async () => (await frameState(page)).delivered).toBeGreaterThan(paused);
+});
+
+test("bfcache round-trip during reconnect backoff opens only one stream and normal reconnects still work", async ({ page }) => {
+  await ready(page);
+  await awaitCalmRegime(page);
+
+  let resolveThird!: () => void;
+  const thirdServed = new Promise<void>((r) => {
+    resolveThird = r;
+  });
+
+  let streamRequests = 0;
+  await page.route("**/__gofastr/plugin/logstream/stream*", async (route) => {
+    streamRequests += 1;
+    if (streamRequests === 1 || streamRequests === 3) {
+      // Orderly EOF -> adapter increments reconnects and waits RECONNECT_MS (500ms).
+      await route.fulfill({
+        status: 200,
+        contentType: "application/x-ndjson",
+        body: "",
+      });
+      if (streamRequests === 3) resolveThird();
+      return;
+    }
+    if (streamRequests === 2) {
+      // Error -> adapter schedules a reconnect after RECONNECT_MS (500ms).
+      await route.fulfill({ status: 500, body: "boom" });
+      return;
+    }
+    await route.continue();
+  });
+
+  // Trigger request #1 via a bfcache cycle so our route sees it.
+  await page.evaluate(() => {
+    window.dispatchEvent(new PageTransitionEvent("pagehide", { persisted: true }));
+    window.dispatchEvent(new PageTransitionEvent("pageshow", { persisted: true }));
+  });
+
+  // #1 (EOF) -> #2 (500 error) -> #3 (EOF) proves normal reconnects work after
+  // both EOF and error (st.abort is cleared when a stream ends).
+  await thirdServed;
+  await page.waitForFunction(() => {
+    const f = document.querySelector(".editor-card iframe") as Mirror | null;
+    return !!f && (f.__logstreamReconnects ?? 0) >= 2;
+  }, undefined, { timeout: 5_000 });
+  expect(streamRequests).toBe(3);
+
+  // Immediately leave and return while #3's 500ms reconnect timer is pending.
+  await page.evaluate(() => {
+    window.dispatchEvent(new PageTransitionEvent("pagehide", { persisted: true }));
+    window.dispatchEvent(new PageTransitionEvent("pageshow", { persisted: true }));
+  });
+  await expect.poll(() => streamRequests, { timeout: 5_000 }).toBe(4);
+
+  // Calling open() while #4 is active must be a no-op, and #3's old timer must
+  // never fire after the 500ms backoff window elapses.
+  await page.evaluate(() => {
+    const f = document.querySelector(".editor-card iframe") as Mirror | null;
+    f?.__logstreamState?.open();
+  });
+  await page.waitForTimeout(900);
+  expect(streamRequests).toBe(4);
+
+  const before = (await frameState(page)).delivered;
+  await expect.poll(async () => (await frameState(page)).delivered, { timeout: 10_000 }).toBeGreaterThan(before);
+});
+
+test("final close after a persisted pagehide removes page listeners so old state cannot reopen", async ({ page }) => {
+  await ready(page);
+  await awaitCalmRegime(page);
+
+  let streamRequests = 0;
+  await page.route("**/__gofastr/plugin/logstream/stream*", (route) => {
+    streamRequests += 1;
+    return route.continue();
+  });
+
+  // Persisted pagehide marks st.closed=true while keeping page listeners; a
+  // later non-persisted pagehide (final close) must still remove them.
+  const closedAfterShow = await page.evaluate(() => {
+    const f = document.querySelector(".editor-card iframe") as Mirror | null;
+    window.dispatchEvent(new PageTransitionEvent("pagehide", { persisted: true }));
+    window.dispatchEvent(new PageTransitionEvent("pagehide", { persisted: false }));
+    window.dispatchEvent(new PageTransitionEvent("pageshow", { persisted: true }));
+    return f?.__logstreamState?.closed ?? null;
+  });
+  await page.waitForTimeout(300);
+  expect(closedAfterShow).toBe(true);
+  expect(streamRequests).toBe(0);
+
+  // Also verify close() with no event removes listeners after persisted
+  // pagehide and a superseded state never reopens on pageshow.
+  await page.reload();
+  await ready(page);
+  await awaitCalmRegime(page);
+  streamRequests = 0;
+  const oldStillClosed = await page.evaluate(() => {
+    const f = document.querySelector(".editor-card iframe") as Mirror | null;
+    const oldSt = f?.__logstreamState;
+    window.dispatchEvent(new PageTransitionEvent("pagehide", { persisted: true }));
+    oldSt?.close();
+    if (f) f.__logstreamState = { closed: true, open() {}, close() {} };
+    window.dispatchEvent(new PageTransitionEvent("pageshow", { persisted: true }));
+    return oldSt?.closed ?? null;
+  });
+  await page.waitForTimeout(300);
+  expect(oldStillClosed).toBe(true);
+  expect(streamRequests).toBe(0);
 });
 
 // ─── 4. search reaches scrollback that left the viewport ───────────────────

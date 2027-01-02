@@ -140,10 +140,13 @@ def is_ignored(path: str) -> bool:
     if path in IGNORED_EXACT or path.startswith(IGNORED_PREFIXES):
         return True
     parts = path.split("/")
-    # Only READMEs: recipes/blogsite/content/**/*.md is embedded site content.
-    if len(parts) >= 2 and parts[-1] == "README.md":
-        if parts[0] in PLUGINS or parts[0] == "recipes":
-            return True
+    # Ignore plugin READMEs and top-level READMEs of known recipes only;
+    # nested files under recipes/ may be embedded site content, and an unknown
+    # recipes/<dir>/ affects directory-listing tests.
+    if len(parts) >= 2 and parts[-1] == "README.md" and parts[0] in PLUGINS:
+        return True
+    if len(parts) == 3 and parts[0] == "recipes" and parts[1] in RECIPES and parts[2] == "README.md":
+        return True
     return False
 
 

@@ -114,6 +114,7 @@
       reconnects: 0,
       abort: null,
       flushTimer: null,
+      reconnectTimer: null,
       closed: false
     };
 
@@ -132,14 +133,35 @@
       mirror("__logstreamAcks", st.acks);
     }
 
+    function clearReconnectTimer() {
+      if (st.reconnectTimer) {
+        clearTimeout(st.reconnectTimer);
+        st.reconnectTimer = null;
+      }
+    }
+
+    function scheduleReconnect() {
+      if (st.closed || !frame.isConnected) return;
+      clearReconnectTimer();
+      st.reconnectTimer = setTimeout(function () {
+        st.reconnectTimer = null;
+        open();
+      }, RECONNECT_MS);
+    }
+
     // A page kept in bfcache may come back, so it keeps its page listeners.
     function closeStream(ev) {
+      if (!ev || !ev.persisted || !frame.isConnected) {
+        window.removeEventListener("pagehide", closeStream);
+        window.removeEventListener("pageshow", restoreStream);
+      }
       if (st.closed) return;
       st.closed = true;
       if (st.abort) {
         try { st.abort.abort(); } catch (e) { /* already aborted */ }
         st.abort = null;
       }
+      clearReconnectTimer();
       if (st.noticeTimer) {
         clearTimeout(st.noticeTimer);
         st.noticeTimer = null;
@@ -150,10 +172,6 @@
       }
       document.removeEventListener("logstream:pause", onDocEvent);
       document.removeEventListener("logstream:resume", onDocEvent);
-      if (!ev || !ev.persisted) {
-        window.removeEventListener("pagehide", closeStream);
-        window.removeEventListener("pageshow", restoreStream);
-      }
     }
 
     // Release every in-flight batch the ack covers, then top the window back
@@ -322,13 +340,22 @@
         closeStream();
         return;
       }
-      st.abort = new AbortController();
+      if (st.abort) return;
+      clearReconnectTimer();
+      var ctrl = new AbortController();
+      st.abort = ctrl;
       fetch(STREAM_URL + "?after=" + st.acked, {
         method: "GET",
         credentials: "same-origin",
         headers: { "Accept": "application/x-ndjson" },
-        signal: st.abort.signal
+        signal: ctrl.signal
       }).then(function (resp) {
+        if (st.abort !== ctrl || st.closed || !frame.isConnected) {
+          if (st.abort === ctrl) st.abort = null;
+          if (!frame.isConnected) closeStream();
+          if (resp.body && resp.body.cancel) resp.body.cancel().catch(function () {});
+          return;
+        }
         if (!resp.ok || !resp.body) {
           mirror("__logstreamLastError", "HTTP " + resp.status);
           throw new Error("HTTP " + resp.status);
@@ -338,16 +365,18 @@
         var buf = "";
         function pump() {
           return reader.read().then(function (r) {
-            if (st.closed || !frame.isConnected) {
-              closeStream();
+            if (st.abort !== ctrl || st.closed || !frame.isConnected) {
+              if (st.abort === ctrl) st.abort = null;
+              if (!frame.isConnected) closeStream();
               reader.cancel().catch(function () {});
               return;
             }
             if (r.done) {
               // Orderly server close: reconnect (the source outlives pages).
+              if (st.abort === ctrl) st.abort = null;
               st.reconnects += 1;
               mirror("__logstreamReconnects", st.reconnects);
-              setTimeout(open, RECONNECT_MS);
+              scheduleReconnect();
               return;
             }
             buf += decoder.decode(r.value, { stream: true });
@@ -368,9 +397,10 @@
         }
         return pump();
       })["catch"](function (e) {
-        if (st.closed || (e && e.name === "AbortError")) return;
+        if (st.abort === ctrl) st.abort = null;
+        if (st.closed || ctrl.signal.aborted || (e && e.name === "AbortError")) return;
         mirror("__logstreamLastError", "E_NETWORK");
-        setTimeout(open, RECONNECT_MS);
+        scheduleReconnect();
       });
     }
 
@@ -393,7 +423,12 @@
     listenForPause();
 
     function restoreStream(ev) {
-      if (!ev || !ev.persisted || !st.closed || !frame.isConnected) return;
+      if (!ev || !ev.persisted) return;
+      if (frame.__logstreamState !== st || !frame.isConnected) {
+        closeStream();
+        return;
+      }
+      if (!st.closed) return;
       st.closed = false;
       listenForPause();
       open();

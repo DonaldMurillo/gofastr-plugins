@@ -614,3 +614,89 @@ test("a cursor from the other participant appears, coloured, with no name", asyn
     await ctxB.close();
   }
 });
+
+// ─── 7. bfcache round-trip & removed-frame teardown ─────────────────────────
+
+test("connected whiteboard reconnects after a back/forward cache round-trip", async ({ browser }) => {
+  const room = freshRoom("bfcache");
+  const ctx = await browser.newContext(CTX_OPTS);
+  try {
+    const page = await newRoomPage(ctx, room);
+    await until(page, (p) => p.evaluate(() => {
+      const f = document.querySelector("iframe") as Mirror | null;
+      return f?.__wbConnected === true;
+    }), "initial connection");
+
+    let streamRequests = 0;
+    await page.route((u) => u.pathname.includes("/whiteboard/room/stream"), (route) => {
+      streamRequests += 1;
+      return route.continue();
+    });
+
+    await page.evaluate(() => {
+      window.dispatchEvent(new PageTransitionEvent("pagehide", { persisted: true }));
+      window.dispatchEvent(new PageTransitionEvent("pageshow", { persisted: true }));
+    });
+
+    await expect.poll(() => streamRequests, { timeout: 10_000 }).toBe(1);
+    await until(page, (p) => p.evaluate(() => {
+      const f = document.querySelector("iframe") as Mirror | null;
+      return f?.__wbConnected === true;
+    }), "reconnected after pageshow");
+
+    expectNoConsoleErrors([page]);
+  } finally {
+    await ctx.close();
+  }
+});
+
+test("removing the whiteboard iframe cleans up on pagehide/pageshow without reconnecting or throwing", async ({ browser }) => {
+  const ctx = await browser.newContext(CTX_OPTS);
+  try {
+    // Case A: iframe removed BEFORE pagehide.
+    const pageA = await newRoomPage(ctx, freshRoom("removed-before"));
+    await until(pageA, (p) => p.evaluate(() => {
+      const f = document.querySelector("iframe") as Mirror | null;
+      return f?.__wbConnected === true;
+    }), "A connected");
+
+    let streamsA = 0;
+    await pageA.route((u) => u.pathname.includes("/whiteboard/room/stream"), (route) => {
+      streamsA += 1;
+      return route.continue();
+    });
+
+    await pageA.evaluate(() => {
+      document.querySelector("iframe")?.remove();
+      window.dispatchEvent(new PageTransitionEvent("pagehide", { persisted: true }));
+      window.dispatchEvent(new PageTransitionEvent("pageshow", { persisted: true }));
+    });
+    await pageA.waitForTimeout(400);
+    expect(streamsA).toBe(0);
+    expectNoConsoleErrors([pageA]);
+
+    // Case B: iframe removed BETWEEN pagehide and pageshow.
+    const pageB = await newRoomPage(ctx, freshRoom("removed-between"));
+    await until(pageB, (p) => p.evaluate(() => {
+      const f = document.querySelector("iframe") as Mirror | null;
+      return f?.__wbConnected === true;
+    }), "B connected");
+
+    let streamsB = 0;
+    await pageB.route((u) => u.pathname.includes("/whiteboard/room/stream"), (route) => {
+      streamsB += 1;
+      return route.continue();
+    });
+
+    await pageB.evaluate(() => {
+      window.dispatchEvent(new PageTransitionEvent("pagehide", { persisted: true }));
+      document.querySelector("iframe")?.remove();
+      window.dispatchEvent(new PageTransitionEvent("pageshow", { persisted: true }));
+    });
+    await pageB.waitForTimeout(400);
+    expect(streamsB).toBe(0);
+    expectNoConsoleErrors([pageB]);
+  } finally {
+    await ctx.close();
+  }
+});

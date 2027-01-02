@@ -89,6 +89,28 @@ class ScopeTest(unittest.TestCase):
         self.assertEqual(p["run_go"], "true")
         self.assertIn("blogsite-journeys.spec.ts", p["e2e_specs"])
 
+    def test_recipe_readmes_only_ignored_at_known_recipe_roots(self):
+        for ignored in (
+            "recipes/README.md",
+            "recipes/blogsite/README.md",
+            "recipes/blogapp/README.md",
+            "recipes/relayboard/README.md",
+        ):
+            p = plan_files(ignored)
+            self.assertEqual((p["run_go"], p["run_js"], p["run_e2e"], p["run_shots"]), ("false",) * 4, ignored)
+
+        new_recipe = plan_files("recipes/newrecipe/README.md")
+        self.assertEqual(new_recipe["run_go"], "true")
+        self.assertEqual(new_recipe["run_e2e"], "true")
+
+        for content_readme in (
+            "recipes/blogsite/content/README.md",
+            "recipes/blogsite/content/posts/README.md",
+        ):
+            p = plan_files(content_readme)
+            self.assertEqual(p["run_go"], "true", content_readme)
+            self.assertIn("blogsite-journeys.spec.ts", p["e2e_specs"], content_readme)
+
     def test_changelog_runs_the_go_test_that_reads_it(self):
         p = plan_files("CHANGELOG.md")
         self.assertEqual((p["run_go"], p["run_e2e"]), ("true", "false"))
