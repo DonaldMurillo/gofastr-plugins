@@ -345,3 +345,143 @@ async function containsDecoded(buf: Buffer, needle: string): Promise<boolean> {
   }
   return false;
 }
+
+// --- documents whose pages differ in size ------------------------------------
+
+/** A PDF with one blank page per [width, height], in points. */
+function mixedPdf(sizes: [number, number][]): Buffer {
+  const kids = sizes.map((_, i) => `${i + 3} 0 R`).join(" ");
+  const objs = [
+    "<< /Type /Catalog /Pages 2 0 R >>",
+    `<< /Type /Pages /Kids [${kids}] /Count ${sizes.length} >>`,
+    ...sizes.map(([w, h]) => `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${w} ${h}] >>`),
+  ];
+  let out = "%PDF-1.4\n";
+  const at = objs.map((o, i) => {
+    const pos = out.length;
+    out += `${i + 1} 0 obj\n${o}\nendobj\n`;
+    return pos;
+  });
+  const xref = out.length;
+  out += `xref\n0 ${objs.length + 1}\n0000000000 65535 f \n`;
+  out += at.map((p) => `${String(p).padStart(10, "0")} 00000 n \n`).join("");
+  out += `trailer\n<< /Size ${objs.length + 1} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`;
+  return Buffer.from(out, "latin1");
+}
+
+async function openMixed(page: Page, sizes: [number, number][]) {
+  await page.route("**/plugin/pdf/doc/**", (r) =>
+    r.fulfill({ contentType: "application/pdf", body: mixedPdf(sizes) }),
+  );
+  await page.goto(PDF);
+  await ready(page);
+  return page.frameLocator("iframe");
+}
+
+/** Width over height of page n's slot. */
+const slotRatio = (frame: ReturnType<Page["frameLocator"]>, n: number) =>
+  frame.locator(`.pdf-page[data-page="${n}"]`).evaluate((el) => {
+    const s = (el as HTMLElement).style;
+    return parseFloat(s.width) / parseFloat(s.height);
+  });
+
+const pagesInViewDrawn = (frame: ReturnType<Page["frameLocator"]>) =>
+  frame.locator("#pdf-scroll").evaluate((sc) => {
+    const box = sc.getBoundingClientRect();
+    const inView = [...sc.querySelectorAll(".pdf-page")].filter((p) => {
+      const r = p.getBoundingClientRect();
+      return r.bottom > box.top && r.top < box.bottom;
+    });
+    return inView.every((p) => p.querySelector(".pdf-page-placeholder")!.hasAttribute("hidden"));
+  });
+
+test("a page that search already loaded still gets its own size", async ({ page }) => {
+  const sizes = Array.from({ length: 12 }, (_, i): [number, number] => (i === 9 ? [792, 400] : [612, 792]));
+  const frame = await openMixed(page, sizes);
+  // Indexing loads every page; page 10 is far from the viewport and not drawn.
+  await frame.locator(".pdf-search-input").fill("nothing");
+  await expect(frame.locator("#pdf-status")).toHaveText("No matches");
+
+  await frame.locator(".pdf-page-input").fill("10");
+  await frame.locator(".pdf-page-input").press("Enter");
+  await expect(frame.locator('.pdf-page[data-page="10"] .pdf-page-placeholder')).toBeHidden();
+  expect(await slotRatio(frame, 10)).toBeCloseTo(792 / 400, 1);
+});
+
+test("pages pulled into view by shorter neighbours are drawn without a scroll", async ({ page }) => {
+  const sizes = Array.from({ length: 30 }, (_, i): [number, number] => (i === 0 ? [612, 792] : [612, 60]));
+  const frame = await openMixed(page, sizes);
+  await frame.locator(".pdf-page-input").fill("2");
+  await frame.locator(".pdf-page-input").press("Enter");
+  await expect.poll(() => pagesInViewDrawn(frame)).toBe(true);
+});
+
+test("fit width uses the real width of a page reached by scrolling", async ({ page }) => {
+  const sizes = Array.from({ length: 12 }, (_, i): [number, number] => (i < 6 ? [612, 792] : [1224, 792]));
+  const frame = await openMixed(page, sizes);
+  await frame.locator("#pdf-scroll").evaluate((sc) => {
+    const p = sc.querySelector<HTMLElement>('.pdf-page[data-page="9"]')!;
+    sc.scrollTop += p.getBoundingClientRect().top - sc.getBoundingClientRect().top;
+  });
+  await expect
+    .poll(() =>
+      frame.locator("#pdf-scroll").evaluate((sc) => {
+        const p = sc.querySelector<HTMLElement>('.pdf-page[data-page="9"]')!;
+        const drawn = p.querySelector(".pdf-page-placeholder")!.hasAttribute("hidden");
+        return drawn && p.offsetWidth <= sc.clientWidth;
+      }),
+    )
+    .toBe(true);
+  await expect.poll(() => pagesInViewDrawn(frame)).toBe(true);
+});
+
+test("thumbnails interrupted by closing the sidebar are drawn when it reopens", async ({ page }) => {
+  // Close the sidebar in the same task that starts fetching a thumbnail's page:
+  // the observer callback runs, then the toggle.
+  await page.addInitScript(() => {
+    const w = window as unknown as { __afterObserve?: () => void };
+    const Native = window.IntersectionObserver;
+    window.IntersectionObserver = class extends Native {
+      constructor(cb: IntersectionObserverCallback, opts?: IntersectionObserverInit) {
+        super((entries, self) => {
+          cb(entries, self);
+          const then = w.__afterObserve;
+          w.__afterObserve = undefined;
+          then?.();
+        }, opts);
+      }
+    };
+  });
+  const sizes = Array.from({ length: 40 }, (): [number, number] => [612, 792]);
+  const frame = await openMixed(page, sizes);
+  const panel = frame.locator("#pdf-panel-thumbs");
+  // An untouched canvas is 300 wide and an evicted one 0.
+  const drawn = () =>
+    panel.evaluate((p) => {
+      const box = p.getBoundingClientRect();
+      const seen = [...p.querySelectorAll(".pdf-thumb")].filter((t) => {
+        const r = t.getBoundingClientRect();
+        return r.bottom > box.top && r.top < box.bottom;
+      });
+      const widths = seen.map((t) => t.querySelector("canvas")!.width);
+      return widths.length > 0 && widths.every((w) => w !== 300 && w > 0);
+    });
+  const toggle = frame.locator('[aria-label^="Toggle sidebar"]');
+  await toggle.click();
+  await expect.poll(drawn).toBe(true);
+
+  // The last pages have not been loaded yet.
+  await panel.evaluate((p) => {
+    const btn = document.querySelector<HTMLElement>('[aria-label^="Toggle sidebar"]')!;
+    (window as unknown as { __afterObserve?: () => void }).__afterObserve = () => btn.click();
+    p.scrollTop = p.scrollHeight;
+  });
+  await expect(panel).toBeHidden();
+
+  await toggle.click();
+  await panel.evaluate((p) => (p.scrollTop = p.scrollHeight));
+  await expect.poll(drawn).toBe(true);
+  // The fetch that was cut short was for a thumbnail just above these.
+  await panel.evaluate((p) => (p.scrollTop -= 400));
+  await expect.poll(drawn).toBe(true);
+});

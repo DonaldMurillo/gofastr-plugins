@@ -188,6 +188,8 @@ export class Sidebar {
       try { this.thumbTask.cancel(); } catch { /* ignore */ }
       this.thumbTask = null;
     }
+    // A slot left pending would never be queued again.
+    for (const slot of this.queue) slot.pending = false;
     this.queue.length = 0;
   }
 
@@ -203,7 +205,7 @@ export class Sidebar {
     const page = this.model.getPage(slot.pageIndex);
     if (!page) {
       let cancelled = false;
-      this.thumbTask = { cancel: () => { cancelled = true; } };
+      this.thumbTask = { cancel: () => { cancelled = true; slot.pending = false; } };
       this.model.ensurePage(slot.pageIndex).then(
         (loaded) => {
           if (cancelled) return;

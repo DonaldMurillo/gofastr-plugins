@@ -615,7 +615,7 @@ class MapController implements GeomapController {
     const lat = typeof p.lat === "number" ? p.lat : c.lat;
     const lng = typeof p.lng === "number" ? p.lng : c.lng;
     const label = typeof p.label === "string" && p.label.length ? p.label : "Pin";
-    const id = p.id && p.id.length ? p.id : "m_" + ++this.counter;
+    const id = this.freeMarkerID(p.id);
     this.markerDocs.set(id, { id, lat: round6(lat), lng: round6(lng), label });
     this.afterMarkersChanged();
     return id;
@@ -782,10 +782,23 @@ class MapController implements GeomapController {
 
   // --- markers -------------------------------------------------------------
 
+  /**
+   * The wanted id, or a generated one when it is empty or taken. A saved doc
+   * brings back ids this counter generated in an earlier session, and markerDocs
+   * is keyed by id: reusing one would replace that pin.
+   */
+  private freeMarkerID(want?: string): string {
+    if (want && !this.markerDocs.has(want)) return want;
+    let id: string;
+    do id = "m_" + ++this.counter;
+    while (this.markerDocs.has(id));
+    return id;
+  }
+
   /** Seed markers from an initial list without scheduling a sync. */
   private seedMarkers(markers: MapMarker[]): void {
     for (const m of markers) {
-      const id = m.id && m.id.length ? m.id : "m_" + ++this.counter;
+      const id = this.freeMarkerID(m.id);
       const label = m.label && m.label.length ? m.label : "Pin";
       this.markerDocs.set(id, { id, lat: round6(m.lat), lng: round6(m.lng), label });
     }

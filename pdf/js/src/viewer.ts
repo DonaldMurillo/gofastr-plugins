@@ -654,6 +654,8 @@ class PdfViewer {
       this.inFlight = null;
     }
   }
+
+  // Give a slot its page's real size. Until a page loads, its slot has Page 1's.
   private reconcilePageGeom(pageIndex: number): void {
     const model = this.model;
     const rt = this.pages[pageIndex];
@@ -677,6 +679,8 @@ class PdfViewer {
       if (this.cumTops[pageIndex] + prevH < this.scrollEl.scrollTop) {
         this.scrollEl.scrollTop += delta;
       }
+      // Other pages may have moved into view without a scroll event.
+      this.onScrollThrottled();
     }
   }
 
@@ -701,7 +705,6 @@ class PdfViewer {
             this.pumpRender();
             return;
           }
-          this.reconcilePageGeom(pageIndex);
           this.renderLoadedPage(pageIndex, rt, loaded, gen);
         },
         (e: unknown) => this.onRenderError(pageIndex, e, gen)
@@ -713,6 +716,15 @@ class PdfViewer {
 
   private renderLoadedPage(pageIndex: number, rt: PageRuntime, page: PDFPageProxy, gen: number): void {
     if (!this.model) return;
+    // Search or a thumbnail may have loaded this page, so its slot can still
+    // have the estimated size whichever path led here.
+    this.reconcilePageGeom(pageIndex);
+    // For the same reason a fit scale may come from the estimate: refit now.
+    if (pageIndex === this.currentPage - 1 && Math.abs(this.computeScale() - this.scale) > 1e-4) {
+      this.cancelInFlight();
+      this.relayout();
+      return;
+    }
     const viewport = this.model.viewportFor(pageIndex, this.scale, this.rotation);
     rt.placeholder.removeAttribute("hidden");
     const { task } = startRender(page, rt.canvas, viewport);
