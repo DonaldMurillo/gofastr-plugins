@@ -24,6 +24,8 @@ PLUGINS = {
             "editor-trusted-journeys.spec.ts",
             "editor-sandboxed-journeys.spec.ts",
             "a11y.spec.ts",
+            # recipes/blogapp imports richtext; its admin journeys drive the editor.
+            "blogapp-journeys.spec.ts",
         ],
         "shot": "richtext",
     },
@@ -56,7 +58,6 @@ IGNORED_EXACT = {
     "README.md",
     "AGENTS.md",
     "CLAUDE.md",
-    "CHANGELOG.md",
     "LICENSE",
     ".gitignore",
     ".gitattributes",
@@ -74,6 +75,9 @@ IGNORED_PREFIXES = (
     ".github/ISSUE_TEMPLATE/",
     ".github/PULL_REQUEST_TEMPLATE",
 )
+
+# Prose that a root Go test reads (TestChangelogRecordsEveryShippedPlugin).
+GO_ONLY_EXACT = {"CHANGELOG.md"}
 
 FULL_EXACT = {
     "go.mod",
@@ -129,7 +133,8 @@ def is_ignored(path: str) -> bool:
     if path in IGNORED_EXACT or path.startswith(IGNORED_PREFIXES):
         return True
     parts = path.split("/")
-    if len(parts) >= 2 and parts[-1].endswith(".md"):
+    # Only READMEs: recipes/blogsite/content/**/*.md is embedded site content.
+    if len(parts) >= 2 and parts[-1] == "README.md":
         if parts[0] in PLUGINS or parts[0] == "recipes":
             return True
     return False
@@ -149,6 +154,10 @@ def plan_for_files(files: list[str]) -> dict[str, str]:
     for raw in files:
         p = raw.strip()
         if not p or is_ignored(p):
+            continue
+
+        if p in GO_ONLY_EXACT:
+            run_go = True
             continue
 
         if p in FULL_EXACT or p.startswith(FULL_PREFIXES):
@@ -277,7 +286,7 @@ def main() -> int:
         plan = plan_for_files(args.files)
     elif args.diff_base:
         proc = subprocess.run(
-            ["git", "diff", "--name-only", args.diff_base, "HEAD"],
+            ["git", "diff", "--no-renames", "--name-only", args.diff_base, "HEAD"],
             check=False,
             capture_output=True,
             text=True,
