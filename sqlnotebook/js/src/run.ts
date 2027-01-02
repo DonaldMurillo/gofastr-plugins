@@ -56,16 +56,20 @@ export function runStatements(db: SqlDatabase, sql: string, maxRows: number): Ru
   return last;
 }
 
-/** Step at most maxRows + 1 times, so a huge result cannot fill the heap. */
+/**
+ * Keep at most maxRows rows, so a huge result cannot fill the heap, but step to
+ * the end: a later row can still fail, and then the next statement must not run.
+ */
 function stepStatement(stmt: SqlStatement, maxRows: number): RunResult | null {
   let columns: string[] | null = null;
   const rows: unknown[][] = [];
+  let truncated = false;
   while (stmt.step()) {
     columns ??= stmt.getColumnNames().map(String);
-    if (rows.length >= maxRows) return { columns, rows, truncated: true };
-    rows.push(stmt.get());
+    if (rows.length < maxRows) rows.push(stmt.get());
+    else truncated = true;
   }
-  return columns && { columns, rows, truncated: false };
+  return columns && { columns, rows, truncated };
 }
 
 /**

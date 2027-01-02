@@ -71,3 +71,12 @@ test("the last statement that yielded rows wins, capped", () => {
   }
   assert.deepEqual(runStatements(db, "CREATE TABLE u (id)", 3), { columns: [], rows: [], truncated: false });
 });
+
+test("an error past the row cap still fails the batch", () => {
+  const db = open();
+  // abs() of the smallest integer overflows, on row 8 of 10.
+  const late = `WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c WHERE x < 10)
+    SELECT CASE WHEN x = 8 THEN abs(-9223372036854775807 - 1) ELSE x END FROM c`;
+  assert.throws(() => runStatements(db, `${late}; INSERT INTO t VALUES (2)`, 3), /overflow/);
+  assert.equal(count(db), 1);
+});
