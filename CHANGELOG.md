@@ -4,6 +4,24 @@ All notable changes to gofastr-plugins. Follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versions are
 `0.x-phase` until the platform API stabilises.
 
+### Security — JS dependency updates (unreleased)
+
+- **`richtext` (`markdown-it` 14.4.1 → 14.5.0):** backports the 15.3.0 fix for
+  quadratic parsing time on V8 with sparse numeric keys (`StateInline#cache` is
+  now a `Map`), bumps `linkify-it` to 5.0.5, and refreshes `editor.js`,
+  `editor-inline.js`, and `licenses.txt`. Supersedes #129 (14.2.0 → 14.3.3 was
+  already behind 14.4.1 on `main`).
+- **`geomap` (`maplibre-gl` 5.24.0 → 5.24.2):** replaces #131 with the latest
+  5.x security patch, fixing the critical `DOM.sanitize()` XSS bypass
+  (GHSA-jrc7-96c5-q579) and adding attribution, TileJSON, and `__proto__`
+  hardening against untrusted styles.
+- **`mermaid` (`mermaid` 11.16.1 → 12.4.1, `katex` 0.16.47 → 0.18.10, `dompurify`
+  3.4.14 → 3.5.3, `es-toolkit` 1.52.0 → 1.54.0):** replaces #133, #134, and #138,
+  resolving all reported advisories (`dompurify` XSS/`SAFE_FOR_TEMPLATES`/`IN_PLACE`
+  fixes, `es-toolkit` `compat/template` injection, and `katex` prototype-pollution
+  trust bypass), rebuilding `diagram.js`, and updating the bundled-version labels
+  on `/mermaid`.
+
 ### Added — richtext edits GoFastr articles (unreleased)
 
 Needs a gofastr with `framework/contentui`.
