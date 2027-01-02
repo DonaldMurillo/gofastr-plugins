@@ -142,6 +142,11 @@ func (m maker) block(depth int, prose bool) content.Block {
 		maybe("variant", pick(m, "success", "warning", "danger", "neutral"))
 		maybe("title", "Mind this")
 		b.Blocks = m.blocks(depth+1, false)
+		// gofastr v0.111.0+ contentui.Set.Check requires a callout to carry
+		// either a non-empty title or non-empty child blocks.
+		if b.Props["title"] == nil && (content.Document{Blocks: b.Blocks}).Normalize().Empty() {
+			b.Props["title"] = "Mind this"
+		}
 	case content.Toggle:
 		b.Props["summary"] = pick(m, "More", "a  b")
 		maybe("open", true)
