@@ -344,7 +344,7 @@
     document.addEventListener("logstream:pause", onDocEvent);
     document.addEventListener("logstream:resume", onDocEvent);
 
-    function closeStream() {
+    function closeStream(ev) {
       if (st.closed) return;
       st.closed = true;
       if (st.abort) {
@@ -353,14 +353,25 @@
       }
       if (st.flushTimer) { clearTimeout(st.flushTimer); st.flushTimer = null; }
       if (st.noticeTimer) { clearTimeout(st.noticeTimer); st.noticeTimer = null; }
-      window.removeEventListener("pagehide", closeStream);
+      if (!ev || !ev.persisted) {
+        window.removeEventListener("pagehide", closeStream);
+        window.removeEventListener("pageshow", restoreStream);
+      }
+    }
+    function restoreStream(ev) {
+      if (!ev || !ev.persisted || !st.closed || !frame.isConnected) return;
+      st.closed = false;
+      open();
+      if (!st.paused) maybeSend();
     }
     window.addEventListener("pagehide", closeStream);
+    window.addEventListener("pageshow", restoreStream);
 
     // If the broker tore the iframe down (SPA nav), the reader loop notices
     // via frame.isConnected on the next chunk and aborts. On page unload or
     // tab close, pagehide aborts the open NDJSON stream immediately so the
-    // browser network process does not hang waiting for the server.
+    // browser network process does not hang waiting for the server; if the
+    // page is restored from bfcache, pageshow reopens the stream cleanly.
 
     frame.__logstreamState = st; // the streamAck case reads this
     st.onAck = onAck;

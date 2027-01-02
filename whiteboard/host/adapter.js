@@ -252,7 +252,13 @@
         s.connected = false;
         if (cur) cur.close();
       };
+      s.onPageShow = function (ev) {
+        if (ev && ev.persisted && !s.es && s.room) {
+          connect(s);
+        }
+      };
       window.addEventListener("pagehide", s.onPageHide);
+      window.addEventListener("pageshow", s.onPageShow);
     }
   }
 
@@ -265,6 +271,10 @@
     if (s.onPageHide) {
       window.removeEventListener("pagehide", s.onPageHide);
       s.onPageHide = null;
+    }
+    if (s.onPageShow) {
+      window.removeEventListener("pageshow", s.onPageShow);
+      s.onPageShow = null;
     }
     pushStatus(s);
   }
