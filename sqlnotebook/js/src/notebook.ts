@@ -31,6 +31,9 @@
 // query produced more. A query that throws posts sqlnb/error and leaves the
 // last good result table visible — an error must not erase evidence.
 
+import { runStatements } from "./run";
+import type { RunResult, SqlDatabase } from "./run";
+
 // --- identity (must agree with the Go plugin and the host adapter) --------
 
 const PLUGIN_VERSION = "0.1.0";
@@ -45,22 +48,6 @@ const SAMPLE_TOKENS = ["--color-surface", "--color-text", "--color-border"];
 // sql-wasm.js is a classic <script> loaded BEFORE this bundle; it defines a
 // global initSqlJs. sql.js ships no .d.ts, so the surface used here is
 // declared locally (the pdf worker-shim.d.ts pattern, inlined).
-
-/** Minimal surface of sql.js's Statement used by this frame. */
-interface SqlStatement {
-  step(): boolean;
-  get(): unknown[];
-  getColumnNames(): string[];
-  free(): boolean;
-}
-
-/** Minimal surface of sql.js's Database used by this frame. */
-interface SqlDatabase {
-  exec(sql: string): { columns: string[]; values: unknown[][] }[];
-  iterateStatements(sql: string): Iterable<SqlStatement>;
-  run(sql: string): void;
-  close(): void;
-}
 
 interface SqlJsStatic {
   Database: new (data?: ArrayLike<number> | null) => SqlDatabase;
@@ -214,7 +201,7 @@ function sampleAppliedTokens(names: string[]): Record<string, string> {
 
 let db: SqlDatabase | null = null;
 let engineReady = false;
-let lastSchemaVersion: number | null = null;
+let lastSchema: string | null = null;
 let messageListener: ((event: MessageEvent) => void) | null = null;
 /** UI query ids are negative so they can never collide with host ids. */
 let uiQuerySeq = 0;
@@ -280,7 +267,7 @@ async function handleSqlnbInit(params: unknown): Promise<void> {
   }
 
   engineReady = true;
-  lastSchemaVersion = null;
+  lastSchema = null;
   refreshSchema();
   let sqliteVersion = "";
   if (db) {
@@ -308,39 +295,9 @@ function runQuery(id: number, sql: string): void {
     return;
   }
   const t0 = now();
-  let columns: string[] = [];
-  let shown: unknown[][] = [];
-  let truncated = false;
+  let result: RunResult;
   try {
-    // Step each statement at most MAX_ROWS + 1 times so a query returning
-    // hundreds of thousands of rows cannot OOM the wasm/JS heap before slicing.
-    // Preserves db.exec() semantics: keep the LAST statement that yielded rows
-    // (0-row SELECT / DDL leaves columns empty).
-    for (const stmt of db.iterateStatements(sql)) {
-      let stmtCols: string[] | null = null;
-      const stmtRows: unknown[][] = [];
-      let stmtTruncated = false;
-      try {
-        while (stmt.step()) {
-          if (stmtCols === null) {
-            stmtCols = stmt.getColumnNames().map(String);
-          }
-          if (stmtRows.length >= MAX_ROWS) {
-            stmtTruncated = true;
-            break;
-          }
-          stmtRows.push(stmt.get());
-        }
-      } catch (err) {
-        stmt.free();
-        throw err;
-      }
-      if (stmtCols !== null) {
-        columns = stmtCols;
-        shown = stmtRows;
-        truncated = stmtTruncated;
-      }
-    }
+    result = runStatements(db, sql, MAX_ROWS);
   } catch (err) {
     // Thrown SQL error: report, and LEAVE the last good result standing.
     const message = String((err as { message?: unknown })?.message ?? err);
@@ -349,11 +306,12 @@ function runQuery(id: number, sql: string): void {
     return;
   }
   const ms = Math.round(now() - t0);
+  const { columns, rows: shown, truncated } = result;
 
   renderResult(columns, shown, truncated, ms);
   if (errorEl) errorEl.hidden = true;
 
-  // Refresh the schema sidebar only when DDL changed PRAGMA schema_version.
+  // Rebuilds the sidebar only when the schema changed.
   refreshSchema();
 
   sendEvent("sqlnb/result", {
@@ -438,22 +396,17 @@ function renderResult(columns: string[], rows: unknown[][], truncated: boolean, 
   resultEl.appendChild(table);
 }
 
-/** Rebuild the schema sidebar from sqlite_master + PRAGMA table_info when
- *  PRAGMA schema_version has changed since the last refresh. */
+/** Rebuild the schema sidebar from sqlite_master + PRAGMA table_info, unless
+ *  the schema is the one already shown. Compares the schema itself: PRAGMA
+ *  schema_version repeats after a ROLLBACK. */
 function refreshSchema(): void {
   if (!db || !tablesEl) return;
-  let schemaVersion: number | null = null;
+  let schema: string | null = null;
   try {
-    const sv = db.exec("PRAGMA schema_version");
-    const raw = sv[0]?.values?.[0]?.[0];
-    if (typeof raw === "number" && Number.isFinite(raw)) {
-      schemaVersion = raw;
-      if (lastSchemaVersion !== null && schemaVersion === lastSchemaVersion) {
-        return;
-      }
-    }
+    schema = JSON.stringify(db.exec("SELECT type, name, sql FROM sqlite_master"));
+    if (schema === lastSchema) return;
   } catch {
-    // Fall through and refresh if PRAGMA read fails.
+    // Fall through: the read below reports the same failure.
   }
   interface TableSchema {
     name: string;
@@ -480,9 +433,7 @@ function refreshSchema(): void {
   } catch {
     return; // schema read failed; keep whatever is rendered
   }
-  if (schemaVersion !== null) {
-    lastSchemaVersion = schemaVersion;
-  }
+  lastSchema = schema;
   tablesEl.textContent = "";
   if (tables.length === 0) {
     const hint = document.createElement("div");
@@ -557,7 +508,7 @@ function handleTeardown(): Record<string, never> {
     }
     db = null;
   }
-  lastSchemaVersion = null;
+  lastSchema = null;
   if (messageListener) {
     window.removeEventListener("message", messageListener);
     messageListener = null;

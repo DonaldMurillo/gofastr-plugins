@@ -561,14 +561,20 @@ type redactionPatch struct {
 	pix          []byte
 }
 
-func snapshotRect(img *image.NRGBA, r Rect) redactionPatch {
+// clipRect returns the part of r inside img; w and h are never negative.
+func clipRect(img *image.NRGBA, r Rect) (x0, y0, w, h int) {
 	iw, ih := img.Rect.Dx(), img.Rect.Dy()
-	x0 := clampInt(r.X, 0, iw)
-	y0 := clampInt(r.Y, 0, ih)
-	x1 := clampInt(r.X+r.W, 0, iw)
-	y1 := clampInt(r.Y+r.H, 0, ih)
-	w, h := x1-x0, y1-y0
-	if w <= 0 || h <= 0 {
+	x0 = clampInt(r.X, 0, iw)
+	y0 = clampInt(r.Y, 0, ih)
+	w = max(0, clampInt(r.X+r.W, 0, iw)-x0)
+	h = max(0, clampInt(r.Y+r.H, 0, ih)-y0)
+	return x0, y0, w, h
+}
+
+func snapshotRect(img *image.NRGBA, r Rect) redactionPatch {
+	iw := img.Rect.Dx()
+	x0, y0, w, h := clipRect(img, r)
+	if w == 0 || h == 0 {
 		return redactionPatch{x0: x0, y0: y0}
 	}
 	rowBytes := w * 4
@@ -658,9 +664,9 @@ func rotateTiled270(dst, src []byte, sw, ow int, crop Rect) {
 }
 
 // ComposeResult is everything the export path needs after rendering: the
-// final image, optional pre-redaction reference (shared with Out when no
-// redactions were applied; otherwise per-redaction patches carry the exact
-// pre-redaction pixels for verification), and the output-space redaction rects.
+// final image, the pre-redaction pixels for verification (Pre, shared with Out
+// when there are no redactions, or prePatches when those are smaller than a
+// full copy), and the output-space redaction rects.
 type ComposeResult struct {
 	Out            *image.NRGBA
 	Pre            *image.NRGBA
@@ -700,9 +706,9 @@ func compose(src *image.NRGBA, doc Doc) (*ComposeResult, error) {
 		}
 	}
 
-	// Step 4: redactions, last, in-place on base. Snapshot ONLY the redacted
-	// sub-rectangles before painting any redaction so verification checks
-	// exact pre-redaction pixels without cloning the full image.
+	// Step 4: redactions, last, in-place on base. Verification needs the exact
+	// pre-redaction pixels: snapshot only the redacted rectangles, or the whole
+	// image once when overlapping rectangles would add up to more than that.
 	if len(doc.Redactions) == 0 {
 		return &ComposeResult{
 			Out:            base,
@@ -715,7 +721,7 @@ func compose(src *image.NRGBA, doc Doc) (*ComposeResult, error) {
 
 	rects := make([]Rect, len(doc.Redactions))
 	colors := make([]rgba, len(doc.Redactions))
-	patches := make([]redactionPatch, len(doc.Redactions))
+	snapshotArea := 0
 	for i, r := range doc.Redactions {
 		c, err := parseHexColor(r.Fill)
 		if err != nil {
@@ -724,7 +730,19 @@ func compose(src *image.NRGBA, doc Doc) (*ComposeResult, error) {
 		m := mapRect(r.Rect, crop, doc.Rotate)
 		rects[i] = m
 		colors[i] = c
-		patches[i] = snapshotRect(base, m)
+		_, _, w, h := clipRect(base, m)
+		snapshotArea += w * h
+	}
+	var pre *image.NRGBA
+	var patches []redactionPatch
+	if snapshotArea >= ow*oh {
+		pre = image.NewNRGBA(base.Rect)
+		copy(pre.Pix, base.Pix)
+	} else {
+		patches = make([]redactionPatch, len(rects))
+		for i, m := range rects {
+			patches[i] = snapshotRect(base, m)
+		}
 	}
 	for i, m := range rects {
 		fillRect(base, m.X, m.Y, m.W, m.H, colors[i])
@@ -732,6 +750,7 @@ func compose(src *image.NRGBA, doc Doc) (*ComposeResult, error) {
 
 	return &ComposeResult{
 		Out:            base,
+		Pre:            pre,
 		prePatches:     patches,
 		RedactionRects: rects,
 		Width:          ow,
@@ -802,27 +821,31 @@ func verifyRedactionsWithPatches(out, pre *image.NRGBA, patches []redactionPatch
 
 func verifyOneRedactionRect(out, pre *image.NRGBA, patch *redactionPatch, x0, y0, x1, y1, ow int, fill rgba) (leak, vacuous bool, sampled int) {
 	vacuous = true
-	for y := y0; y < y1 && !leak; y++ {
+	for y := y0; y < y1; y++ {
 		for x := x0; x < x1; x++ {
-			oi := (y*ow + x) * 4
 			sampled++
-			if out.Pix[oi] != fill.R || out.Pix[oi+1] != fill.G || out.Pix[oi+2] != fill.B {
-				leak = true
-				break
+			if !isFill(out.Pix, (y*ow+x)*4, fill) {
+				return true, vacuous, sampled
 			}
-			if patch != nil && patch.pix != nil {
-				pi := ((y-patch.y0)*patch.w + (x - patch.x0)) * 4
-				if patch.pix[pi] != fill.R || patch.pix[pi+1] != fill.G || patch.pix[pi+2] != fill.B {
-					vacuous = false
-				}
-			} else if pre != nil {
-				if pre.Pix[oi] != fill.R || pre.Pix[oi+1] != fill.G || pre.Pix[oi+2] != fill.B {
-					vacuous = false
-				}
+			if vacuous && preDiffers(pre, patch, x, y, ow, fill) {
+				vacuous = false
 			}
 		}
 	}
-	return leak, vacuous, sampled
+	return false, vacuous, sampled
+}
+
+// preDiffers reports whether the pixel under a redaction was anything but the
+// fill before it was painted, from the patch or else the full snapshot.
+func preDiffers(pre *image.NRGBA, patch *redactionPatch, x, y, ow int, fill rgba) bool {
+	if patch != nil && patch.pix != nil {
+		return !isFill(patch.pix, ((y-patch.y0)*patch.w+(x-patch.x0))*4, fill)
+	}
+	return pre != nil && !isFill(pre.Pix, (y*ow+x)*4, fill)
+}
+
+func isFill(pix []byte, i int, fill rgba) bool {
+	return pix[i] == fill.R && pix[i+1] == fill.G && pix[i+2] == fill.B
 }
 
 // scanEXIF looks for EXIF carriers in encoded bytes: the JPEG APP1

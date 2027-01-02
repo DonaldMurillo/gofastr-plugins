@@ -947,7 +947,7 @@ func TestRenderDocRejectsUnknownFormat(t *testing.T) {
 	}
 }
 
-func TestCropRotateMatchesMapPointAndRedactionPatches(t *testing.T) {
+func TestCropRotateMatchesMapPoint(t *testing.T) {
 	// Non-multiple-of-64 dimensions exercise tile boundary clipping for 90/270.
 	src := benchNRGBA(141, 97)
 	crop := Rect{X: 7, Y: 5, W: 129, H: 83}
@@ -966,9 +966,12 @@ func TestCropRotateMatchesMapPointAndRedactionPatches(t *testing.T) {
 			}
 		}
 	}
+}
 
-	// Overlapping redactions: both patches must capture true pre-redaction pixels
-	// (so neither non-vacuous redaction is falsely flagged vacuous).
+// Overlapping redactions: both patches must capture true pre-redaction pixels
+// (so neither non-vacuous redaction is falsely flagged vacuous).
+func TestOverlappingRedactionPatchesKeepTruePixels(t *testing.T) {
+	src := benchNRGBA(141, 97)
 	fillRect(src, 10, 10, 40, 40, rgba{R: 200, G: 50, B: 50, A: 255})
 	fillRect(src, 60, 10, 20, 20, rgba{R: 0, G: 0, B: 0, A: 255})
 	doc := Doc{
@@ -993,6 +996,39 @@ func TestCropRotateMatchesMapPointAndRedactionPatches(t *testing.T) {
 	}
 	if len(rep.Vacuous) != 1 || rep.Vacuous[0] != "vac" {
 		t.Fatalf("vacuous = %v, want [vac]", rep.Vacuous)
+	}
+}
+
+// Overlapping redactions must not multiply the snapshot memory: 64 rectangles
+// over a default-budget image would otherwise keep about 6 GB.
+func TestOverlappingRedactionsShareOneSnapshot(t *testing.T) {
+	src := benchNRGBA(200, 100)
+	doc := Doc{SchemaVersion: SchemaVersion}
+	for i := range maxRedactions {
+		doc.Redactions = append(doc.Redactions, Redaction{
+			ID: fmt.Sprintf("r%d", i), Rect: Rect{W: 200, H: 100}, Fill: "#000000",
+		})
+	}
+	if err := ValidateDoc(doc); err != nil {
+		t.Fatalf("ValidateDoc: %v", err)
+	}
+	res, err := compose(src, doc)
+	if err != nil {
+		t.Fatalf("compose: %v", err)
+	}
+	kept := 0
+	if res.Pre != nil {
+		kept += len(res.Pre.Pix)
+	}
+	for _, p := range res.prePatches {
+		kept += len(p.pix)
+	}
+	if kept > len(res.Out.Pix) {
+		t.Errorf("snapshots keep %d bytes, want at most one image (%d)", kept, len(res.Out.Pix))
+	}
+	rep := verifyRedactionsWithPatches(res.Out, res.Pre, res.prePatches, res.RedactionRects, doc)
+	if !rep.Pass || len(rep.Vacuous) != 0 {
+		t.Errorf("report = %+v, want a pass with nothing vacuous", rep)
 	}
 }
 

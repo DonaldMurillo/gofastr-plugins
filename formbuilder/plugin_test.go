@@ -3,6 +3,7 @@ package formbuilder
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -590,6 +591,35 @@ func TestManifestInvariants(t *testing.T) {
 	}
 	if m.Schema != SchemaVersion || m.Entry != BuilderHTMLURL {
 		t.Errorf("manifest schema/entry drifted: %q %q", m.Schema, m.Entry)
+	}
+}
+
+func TestPatternCacheIsBounded(t *testing.T) {
+	cached := func() int {
+		patternCache.RLock()
+		defer patternCache.RUnlock()
+		return len(patternCache.m)
+	}
+	docWith := func(i int) Doc {
+		return Doc{Version: SchemaVersion, Fields: []Field{{
+			Type: "text", Name: "f", Label: "f", Rules: Rules{Pattern: fmt.Sprintf("^x{%d}$", i)},
+		}}}
+	}
+	before := cached()
+	for i := range 3 * maxCachedPatterns {
+		doc := docWith(i)
+		if err := ValidateDoc(&doc); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := cached(); got != before {
+		t.Errorf("checking documents cached %d patterns, want none", got-before)
+	}
+	for i := range 3 * maxCachedPatterns {
+		ValidateValues(docWith(i), url.Values{"f": {"x"}})
+	}
+	if got := cached(); got > maxCachedPatterns {
+		t.Errorf("cache holds %d patterns, want at most %d", got, maxCachedPatterns)
 	}
 }
 

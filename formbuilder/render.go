@@ -17,19 +17,33 @@ import (
 	"github.com/DonaldMurillo/gofastr/framework/ui"
 )
 
-var patternCache sync.Map
+// maxCachedPatterns bounds the cache: patterns come from documents, and a
+// compiled one can be large.
+const maxCachedPatterns = 128
 
-// compilePattern returns a cached compiled regexp for valid patterns. Invalid
-// patterns are never cached so malformed input cannot grow the map.
+var patternCache = struct {
+	sync.RWMutex
+	m map[string]*regexp.Regexp
+}{m: map[string]*regexp.Regexp{}}
+
+// compilePattern returns the compiled regexp for a pattern, cached when valid.
 func compilePattern(pattern string) (*regexp.Regexp, error) {
-	if cached, ok := patternCache.Load(pattern); ok {
-		return cached.(*regexp.Regexp), nil
+	patternCache.RLock()
+	re := patternCache.m[pattern]
+	patternCache.RUnlock()
+	if re != nil {
+		return re, nil
 	}
 	re, err := regexp.Compile(pattern)
 	if err != nil {
 		return nil, err
 	}
-	patternCache.Store(pattern, re)
+	patternCache.Lock()
+	defer patternCache.Unlock()
+	if len(patternCache.m) >= maxCachedPatterns {
+		clear(patternCache.m)
+	}
+	patternCache.m[pattern] = re
 	return re, nil
 }
 
