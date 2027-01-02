@@ -602,14 +602,15 @@ jobs:
         working-directory: e2e
         run: npm ci --prefer-offline --no-audit --no-fund
       - name: test
+        shell: bash
         working-directory: e2e
         env:
-          E2E_BIN_DIR: ${{ github.workspace }}/e2e-bin
           E2E_WORKERS: ${{ matrix.workers }}
           E2E_ENGINE: webkit
           E2E_SPECS: ${{ needs.changes.outputs.e2e_specs }}
         run: |
           set -euo pipefail
+          export E2E_BIN_DIR="$GITHUB_WORKSPACE/e2e-bin"
           mapfile -t specs < <(node shard.mjs "${{ matrix.shard }}/${{ matrix.total }}" --engine=webkit)
           if [ "${#specs[@]}" -eq 0 ]; then
             echo "No specs assigned to this shard."
