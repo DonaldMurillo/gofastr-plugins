@@ -62,7 +62,10 @@ export async function captureGroundTruth(
   }
   const out: CapturedRedaction[] = [];
   for (const [page, rects] of byPage) {
-    const proxy = model.getPage(page - 1);
+    let proxy = model.getPage(page - 1);
+    if (!proxy) {
+      try { proxy = await model.ensurePage(page - 1); } catch { proxy = null; }
+    }
     if (!proxy) {
       for (const r of rects) out.push({ redactionId: r.id, page, rect: r.rect, needles: [], preview: "" });
       continue;
@@ -135,7 +138,10 @@ export async function findOtherOccurrences(
   }
   for (let i = 0; i < model.pageCount; i++) {
     const page = i + 1;
-    const proxy = model.getPage(i);
+    let proxy = model.getPage(i);
+    if (!proxy) {
+      try { proxy = await model.ensurePage(i); } catch { proxy = null; }
+    }
     if (!proxy) continue;
     let items: PdfTextItem[];
     try {

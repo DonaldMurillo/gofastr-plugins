@@ -97,6 +97,7 @@ body {
 /* Canvas area: the drawing surface plus the remote-cursor overlay. */
 .wb-canvas-wrap { position: relative; flex: 1; min-height: 0; background: var(--color-surface, #fff); }
 #wb-canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; touch-action: none; cursor: crosshair; }
+#wb-live { position: absolute; inset: 0; width: 100%; height: 100%; display: block; pointer-events: none; }
 .wb-cursors { position: absolute; inset: 0; pointer-events: none; overflow: hidden; }
 /* Remote cursor: a colored ring + dot. Deliberately NO label — presence
    carries an opaque participant id and a colour, never a name. */

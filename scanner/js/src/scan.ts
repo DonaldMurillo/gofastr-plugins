@@ -229,6 +229,8 @@ function getReader(): MultiFormatReader {
 
 // --- rendering ----------------------------------------------------------------
 
+let cachedGrayImage: ImageData | null = null;
+
 /**
  * Paint a grayscale buffer — the exact bytes that are about to be decoded —
  * onto the visible canvas, one byte per pixel. The visitor sees what the
@@ -242,16 +244,19 @@ function paintGray(gray: Uint8ClampedArray, w: number, h: number): void {
     canvas.width = w;
     canvas.height = h;
   }
-  const image = ctx.createImageData(w, h);
-  const rgba = image.data;
-  for (let i = 0, o = 0; i < w * h; i += 1, o += 4) {
+  if (!cachedGrayImage || cachedGrayImage.width !== w || cachedGrayImage.height !== h) {
+    cachedGrayImage = ctx.createImageData(w, h);
+  }
+  const rgba = cachedGrayImage.data;
+  const n = w * h;
+  for (let i = 0, o = 0; i < n; i += 1, o += 4) {
     const g = gray[i];
     rgba[o] = g;
     rgba[o + 1] = g;
     rgba[o + 2] = g;
     rgba[o + 3] = 255;
   }
-  ctx.putImageData(image, 0, 0);
+  ctx.putImageData(cachedGrayImage, 0, 0);
 }
 
 function showResult(hit: DecodeHit): void {
@@ -561,6 +566,7 @@ function handleTeardown(): Record<string, never> {
     messageListener = null;
   }
   reader = null;
+  cachedGrayImage = null;
   rejectAllPending({ code: "E_TEARDOWN", message: "frame torn down" });
   return {};
 }

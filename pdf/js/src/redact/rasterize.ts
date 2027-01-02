@@ -114,7 +114,10 @@ export async function rasterizeRedactions(input: RedactInput): Promise<RedactOut
     const srcSize = srcPage.getSize();
 
     if (redactByPage.has(page1)) {
-      const proxy = input.model.getPage(i);
+      let proxy = input.model.getPage(i);
+      if (!proxy) {
+        try { proxy = await input.model.ensurePage(i); } catch { proxy = null; }
+      }
       if (!proxy) {
         // No page proxy (unloaded): fall back to a lossless copy so we never
         // DROP a page. The redaction on it won't apply — the verifier will fail

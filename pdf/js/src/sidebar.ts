@@ -35,6 +35,8 @@ export class Sidebar {
   private readonly model: PdfModel;
   private readonly cb: SidebarCallbacks;
   private readonly slots: ThumbSlot[] = [];
+  private readonly slotByButton = new WeakMap<Element, ThumbSlot>();
+  private prevCurrentSlot: ThumbSlot | null = null;
   private observer: IntersectionObserver | null = null;
   private current = 1;
   private activeTab: "outline" | "thumbs" = "outline";
@@ -127,6 +129,7 @@ export class Sidebar {
   buildThumbs(): void {
     this.panelThumbs.replaceChildren();
     this.slots.length = 0;
+    this.prevCurrentSlot = null;
     const list = el("div", { cls: "pdf-thumb-list", role: "list", ariaLabel: "Pages" });
     for (let i = 0; i < this.model.pageCount; i++) {
       const canvas = el("canvas", { cls: "pdf-thumb-canvas", attrs: { "aria-hidden": "true" } });
@@ -142,6 +145,7 @@ export class Sidebar {
       }, [ph, num]);
       const slot: ThumbSlot = { pageIndex: i, button, canvas, rendered: false, pending: false };
       this.slots.push(slot);
+      this.slotByButton.set(button, slot);
       list.appendChild(button);
     }
     this.panelThumbs.appendChild(list);
@@ -188,8 +192,7 @@ export class Sidebar {
   }
 
   private slotFor(target: Element): ThumbSlot | null {
-    for (const s of this.slots) if (s.button === target) return s;
-    return null;
+    return this.slotByButton.get(target) ?? null;
   }
 
   // Render one queued thumb at a time. Cancels mid-flight if superseded.
@@ -199,10 +202,27 @@ export class Sidebar {
     if (!slot) return;
     const page = this.model.getPage(slot.pageIndex);
     if (!page) {
-      slot.pending = false;
-      this.pumpQueue();
+      let cancelled = false;
+      this.thumbTask = { cancel: () => { cancelled = true; } };
+      this.model.ensurePage(slot.pageIndex).then(
+        (loaded) => {
+          if (cancelled) return;
+          this.thumbTask = null;
+          this.renderThumbSlot(slot, loaded);
+        },
+        () => {
+          if (cancelled) return;
+          slot.pending = false;
+          this.thumbTask = null;
+          this.pumpQueue();
+        }
+      );
       return;
     }
+    this.renderThumbSlot(slot, page);
+  }
+
+  private renderThumbSlot(slot: ThumbSlot, page: NonNullable<ReturnType<PdfModel["getPage"]>>): void {
     const base = page.getViewport({ scale: 1 });
     const scale = Math.min(THUMB_MAX_W / base.width, THUMB_MAX_H / base.height);
     const vp = page.getViewport({ scale });
@@ -237,10 +257,11 @@ export class Sidebar {
   }
 
   private markCurrent(): void {
-    for (const s of this.slots) {
-      if (s.pageIndex + 1 === this.current) s.button.classList.add("is-current");
-      else s.button.classList.remove("is-current");
-    }
+    const next = this.slots[this.current - 1] ?? null;
+    if (this.prevCurrentSlot === next) return;
+    if (this.prevCurrentSlot) this.prevCurrentSlot.button.classList.remove("is-current");
+    if (next) next.button.classList.add("is-current");
+    this.prevCurrentSlot = next;
   }
 
   switchTab(tab: "outline" | "thumbs"): void {

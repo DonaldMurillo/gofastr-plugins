@@ -11,8 +11,13 @@
 // happen in the HOST's Go rows source: the frame only ever holds pages.
 
 import {
-  AllCommunityModule,
+  CellStyleModule,
+  GridStateModule,
+  InfiniteRowModelModule,
   ModuleRegistry,
+  RenderApiModule,
+  RowSelectionModule,
+  TextEditorModule,
   createGrid,
 } from "ag-grid-community";
 import type {
@@ -37,7 +42,19 @@ import {
 import type { GridColumn, GridRow } from "./bridge";
 import { applyScheme, applyTokens, gridTheme, sampleAppliedTokens } from "./theme";
 
-ModuleRegistry.registerModules([AllCommunityModule]);
+// Register only the AG Grid Community v36 modules this frame actually uses
+// (sorting, column resize, keyboard navigation, and cell renderers are part
+// of CommunityCore; CellStyleModule is required by `type: "rightAligned"`).
+// Drops ClientSideRowModel, filters, CSV export, pagination, pinned rows,
+// tooltips, and unused editors from the bundle.
+ModuleRegistry.registerModules([
+  CellStyleModule,
+  InfiniteRowModelModule,
+  RowSelectionModule,
+  TextEditorModule,
+  RenderApiModule,
+  GridStateModule,
+]);
 
 const SCHEMA_VERSION = "datagrid-v1";
 const DOC_CHANGED_DEBOUNCE_MS = 500;

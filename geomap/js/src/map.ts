@@ -438,10 +438,19 @@ class SearchControl implements maplibregl.IControl {
 // Controller
 // ---------------------------------------------------------------------------
 
-/** Per-pin popup DOM we keep handles on so read-only can re-gate it in place. */
+/** Per-pin popup DOM we keep handles on so read-only / label / drag can update it in place. */
 interface PinUI {
   input: HTMLInputElement;
+  coord: HTMLSpanElement;
   del: HTMLButtonElement;
+}
+
+interface ClusterMarkerEntry {
+  marker: maplibregl.Marker;
+  el: HTMLButtonElement;
+  count: number;
+  lng: number;
+  lat: number;
 }
 
 // The clustering source's input. Spelled out rather than pulled from a `GeoJSON`
@@ -470,8 +479,8 @@ class MapController implements GeomapController {
   private readonly liveMarkers = new Map<string, maplibregl.Marker>();
   private readonly pinUI = new Map<string, PinUI>();
   private readonly attached = new Set<string>();
-  private clusterMarkers: maplibregl.Marker[] = [];
-  private markerDocs: MapMarker[] = [];
+  private readonly clusterMarkers = new Map<number, ClusterMarkerEntry>();
+  private readonly markerDocs = new Map<string, MapMarker>();
   private readOnly: boolean;
   private counter = 0;
   private selectedCb: ((id: string) => void) | null = null;
@@ -607,26 +616,26 @@ class MapController implements GeomapController {
     const lng = typeof p.lng === "number" ? p.lng : c.lng;
     const label = typeof p.label === "string" && p.label.length ? p.label : "Pin";
     const id = p.id && p.id.length ? p.id : "m_" + ++this.counter;
-    this.createMarker(id, lat, lng, label);
-    this.markerDocs.push({ id, lat: round6(lat), lng: round6(lng), label });
+    this.markerDocs.set(id, { id, lat: round6(lat), lng: round6(lng), label });
     this.afterMarkersChanged();
     return id;
   }
 
   removeMarker(id: string): boolean {
+    if (!this.markerDocs.delete(id)) return false;
     const marker = this.liveMarkers.get(id);
-    if (!marker) return false;
-    marker.remove();
-    this.liveMarkers.delete(id);
+    if (marker) {
+      marker.remove();
+      this.liveMarkers.delete(id);
+    }
     this.pinUI.delete(id);
     this.attached.delete(id);
-    this.markerDocs = this.markerDocs.filter((m) => m.id !== id);
     this.afterMarkersChanged();
     return true;
   }
 
   setMarkerLabel(id: string, label: string): boolean {
-    const entry = this.markerDocs.find((m) => m.id === id);
+    const entry = this.markerDocs.get(id);
     if (!entry) return false;
     entry.label = label;
     const ui = this.pinUI.get(id);
@@ -640,7 +649,7 @@ class MapController implements GeomapController {
     this.liveMarkers.clear();
     this.pinUI.clear();
     this.attached.clear();
-    this.markerDocs = [];
+    this.markerDocs.clear();
     this.afterMarkersChanged();
   }
 
@@ -667,9 +676,10 @@ class MapController implements GeomapController {
     // whose element lost its parent, in case a future MapLibre changes that.
     this.map.once("styledata", () => {
       this.styleReady = true;
-      this.liveMarkers.forEach((m, id) => {
-        if (this.attached.has(id) && !m.getElement().isConnected) m.addTo(this.map);
-      });
+      for (const id of this.attached) {
+        const m = this.liveMarkers.get(id);
+        if (m && !m.getElement().isConnected) m.addTo(this.map);
+      }
       this.ensureClusterSource();
       this.scheduleRender();
     });
@@ -678,7 +688,7 @@ class MapController implements GeomapController {
   setReadOnly(readOnly: boolean): void {
     this.readOnly = readOnly;
     this.liveMarkers.forEach((m) => m.setDraggable(!readOnly));
-    // Re-gate every open/closed popup editor in place rather than rebuilding it.
+    // Re-gate every instantiated popup editor in place rather than rebuilding it.
     this.pinUI.forEach((ui) => {
       ui.input.readOnly = readOnly;
       ui.del.hidden = readOnly;
@@ -777,18 +787,23 @@ class MapController implements GeomapController {
     for (const m of markers) {
       const id = m.id && m.id.length ? m.id : "m_" + ++this.counter;
       const label = m.label && m.label.length ? m.label : "Pin";
-      this.createMarker(id, m.lat, m.lng, label);
-      this.markerDocs.push({ id, lat: round6(m.lat), lng: round6(m.lng), label });
+      this.markerDocs.set(id, { id, lat: round6(m.lat), lng: round6(m.lng), label });
     }
     this.updateClusterData();
+    // In non-clustered mode attach pins immediately; in clustered mode defer
+    // DOM marker creation until renderMarkers() knows which pins are loose.
+    if (!this.clusterEnabled) {
+      this.renderMarkers();
+    }
   }
 
-  /**
-   * Build one pin: a draggable MapLibre marker whose popup is a LIVE EDITOR
-   * (label input + delete), not static text. The input writes straight through
-   * to the canonical doc on a short debounce; delete drops the pin entirely.
-   */
-  private createMarker(id: string, lat: number, lng: number, label: string): void {
+  /** Build the popup editor DOM lazily on first popup open. */
+  private buildPopupContent(id: string): HTMLElement {
+    const entry = this.markerDocs.get(id);
+    const label = entry?.label ?? "Pin";
+    const lat = entry?.lat ?? 0;
+    const lng = entry?.lng ?? 0;
+
     const content = document.createElement("div");
     content.className = "geomap-pin-pop";
 
@@ -838,19 +853,52 @@ class MapController implements GeomapController {
       this.removeMarker(id);
     });
 
-    const popup = new maplibregl.Popup({ offset: 25, closeButton: true }).setDOMContent(content);
+    this.pinUI.set(id, { input, coord, del });
+    return content;
+  }
+
+  /**
+   * Lazily instantiate one pin's MapLibre Marker when it needs to attach to
+   * the map. Its popup DOM is built lazily on first open so thousands of
+   * clustered or unclicked pins allocate zero popup inputs/listeners.
+   */
+  private ensureMarker(id: string): maplibregl.Marker | null {
+    const existing = this.liveMarkers.get(id);
+    if (existing) return existing;
+    const entry = this.markerDocs.get(id);
+    if (!entry) return null;
+
+    const popup = new maplibregl.Popup({ offset: 25, closeButton: true });
+    let popupBuilt = false;
+    popup.on("open", () => {
+      if (!popupBuilt) {
+        popupBuilt = true;
+        popup.setDOMContent(this.buildPopupContent(id));
+      } else {
+        const ui = this.pinUI.get(id);
+        const cur = this.markerDocs.get(id);
+        if (ui && cur) {
+          if (ui.input.value !== (cur.label ?? "")) ui.input.value = cur.label ?? "";
+          ui.input.readOnly = this.readOnly;
+          ui.del.hidden = this.readOnly;
+          ui.coord.textContent = round6(cur.lat).toFixed(4) + ", " + round6(cur.lng).toFixed(4);
+        }
+      }
+    });
+
     const marker = new maplibregl.Marker({ draggable: !this.readOnly })
-      .setLngLat([lng, lat])
+      .setLngLat([entry.lng, entry.lat])
       .setPopup(popup);
 
     marker.on("dragend", () => {
       const ll = marker.getLngLat();
-      const entry = this.markerDocs.find((m) => m.id === id);
-      if (entry) {
-        entry.lat = round6(ll.lat);
-        entry.lng = round6(ll.lng);
+      const cur = this.markerDocs.get(id);
+      if (cur) {
+        cur.lat = round6(ll.lat);
+        cur.lng = round6(ll.lng);
       }
-      coord.textContent = round6(ll.lat).toFixed(4) + ", " + round6(ll.lng).toFixed(4);
+      const ui = this.pinUI.get(id);
+      if (ui) ui.coord.textContent = round6(ll.lat).toFixed(4) + ", " + round6(ll.lng).toFixed(4);
       this.afterMarkersChanged();
     });
 
@@ -866,21 +914,21 @@ class MapController implements GeomapController {
     });
 
     this.liveMarkers.set(id, marker);
-    this.pinUI.set(id, { input, del });
-    // Attachment is owned by renderMarkers(); in cluster mode this pin may
-    // legitimately never attach (it lives inside a bubble instead).
-    this.attach(id, marker);
+    return marker;
   }
 
-  private attach(id: string, marker: maplibregl.Marker): void {
+  private attach(id: string): void {
     if (this.attached.has(id)) return;
+    const marker = this.ensureMarker(id);
+    if (!marker) return;
     marker.addTo(this.map);
     this.attached.add(id);
   }
 
-  private detach(id: string, marker: maplibregl.Marker): void {
+  private detach(id: string): void {
     if (!this.attached.has(id)) return;
-    marker.remove();
+    const marker = this.liveMarkers.get(id);
+    if (marker) marker.remove();
     this.attached.delete(id);
   }
 
@@ -899,14 +947,15 @@ class MapController implements GeomapController {
 
   /** The pin set as GeoJSON — the clustering source's only input. */
   private pinGeoJSON(): PinCollection {
-    return {
-      type: "FeatureCollection",
-      features: this.markerDocs.map((m) => ({
-        type: "Feature" as const,
-        geometry: { type: "Point" as const, coordinates: [m.lng, m.lat] as [number, number] },
+    const features: PinFeature[] = [];
+    for (const m of this.markerDocs.values()) {
+      features.push({
+        type: "Feature",
+        geometry: { type: "Point", coordinates: [m.lng, m.lat] },
         properties: { id: m.id, label: m.label || "" },
-      })),
-    };
+      });
+    }
+    return { type: "FeatureCollection", features };
   }
 
   /**
@@ -968,8 +1017,8 @@ class MapController implements GeomapController {
   }
 
   private clearClusterMarkers(): void {
-    for (const m of this.clusterMarkers) m.remove();
-    this.clusterMarkers = [];
+    for (const entry of this.clusterMarkers.values()) entry.marker.remove();
+    this.clusterMarkers.clear();
     this.clusterCount = 0;
   }
 
@@ -994,7 +1043,7 @@ class MapController implements GeomapController {
   private renderMarkers(): void {
     if (!this.clusterActive()) {
       this.clearClusterMarkers();
-      this.liveMarkers.forEach((m, id) => this.attach(id, m));
+      for (const id of this.markerDocs.keys()) this.attach(id);
       return;
     }
 
@@ -1007,8 +1056,8 @@ class MapController implements GeomapController {
     }
     // The source has no tiles loaded yet — showing nothing would blank the map,
     // so hold the plain rendering until it does.
-    if (!features.length && this.markerDocs.length) {
-      this.liveMarkers.forEach((m, id) => this.attach(id, m));
+    if (!features.length && this.markerDocs.size) {
+      for (const id of this.markerDocs.keys()) this.attach(id);
       return;
     }
 
@@ -1032,26 +1081,52 @@ class MapController implements GeomapController {
       }
     }
 
-    this.liveMarkers.forEach((m, id) => {
-      if (loose.has(id)) this.attach(id, m);
-      else this.detach(id, m);
-    });
+    // Diff attached vs loose in O(|attached| + |loose|) instead of O(N).
+    for (const id of this.attached) {
+      if (!loose.has(id)) this.detach(id);
+    }
+    for (const id of loose) {
+      if (!this.attached.has(id)) this.attach(id);
+    }
 
-    this.clearClusterMarkers();
+    // Diff cluster markers by cluster_id so surviving clusters reuse their DOM.
+    for (const [cid, entry] of this.clusterMarkers) {
+      if (!clusters.has(cid)) {
+        entry.marker.remove();
+        this.clusterMarkers.delete(cid);
+      }
+    }
     clusters.forEach((c, cid) => {
+      const existing = this.clusterMarkers.get(cid);
+      if (existing) {
+        if (existing.lng !== c.lng || existing.lat !== c.lat) {
+          existing.lng = c.lng;
+          existing.lat = c.lat;
+          existing.marker.setLngLat([c.lng, c.lat]);
+        }
+        if (existing.count !== c.count) {
+          existing.count = c.count;
+          existing.el.textContent = String(c.count);
+          existing.el.setAttribute("data-count", String(c.count));
+          existing.el.setAttribute("aria-label", c.count + " pins — click to zoom in");
+        }
+        return;
+      }
       const el = document.createElement("button");
       el.type = "button";
       el.className = "geomap-cluster";
       el.textContent = String(c.count);
       el.setAttribute("data-count", String(c.count));
       el.setAttribute("aria-label", c.count + " pins — click to zoom in");
+      const marker = new maplibregl.Marker({ element: el }).setLngLat([c.lng, c.lat]).addTo(this.map);
+      const entry: ClusterMarkerEntry = { marker, el, count: c.count, lng: c.lng, lat: c.lat };
       el.addEventListener("click", (ev) => {
         ev.stopPropagation();
-        void this.expandCluster(cid, c.lng, c.lat);
+        void this.expandCluster(cid, entry.lng, entry.lat);
       });
-      this.clusterMarkers.push(new maplibregl.Marker({ element: el }).setLngLat([c.lng, c.lat]).addTo(this.map));
+      this.clusterMarkers.set(cid, entry);
     });
-    this.clusterCount = this.clusterMarkers.length;
+    this.clusterCount = this.clusterMarkers.size;
   }
 
   /** Zoom to the level at which a cluster breaks apart. */
@@ -1075,11 +1150,13 @@ class MapController implements GeomapController {
   private currentDoc(): MapDoc {
     const c = this.map.getCenter();
     const z = this.map.getZoom();
+    const markers: MapMarker[] = [];
+    for (const m of this.markerDocs.values()) markers.push({ ...m });
     return {
       lat: round6(c.lat),
       lng: round6(c.lng),
       zoom: Math.round(z * 1e4) / 1e4,
-      markers: this.markerDocs.map((m) => ({ ...m })),
+      markers,
     };
   }
 

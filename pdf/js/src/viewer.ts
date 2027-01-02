@@ -258,29 +258,39 @@ class PdfViewer {
     this.loading = true;
     try {
       this.toolbar.setStatus("Opening document…", "loading");
-      // pdf.js transfers (detaches) the underlying ArrayBuffer of the bytes
-      // handed to getDocument — keep our own copy for the export path, and
-      // give pdf.js a separate copy so sourceBytes stays intact.
-      this.sourceBytes = bytes.slice();
-      const model = await loadDocument(bytes.slice());
+      // pdf.js transfers (detaches) the underlying ArrayBuffer handed to
+      // getDocument. In view mode we never export/redact, so pass `bytes`
+      // zero-copy. In annotate/redact mode keep `bytes` as sourceBytes and
+      // hand pdf.js a single copy (down from two copies previously).
+      let pdfBytes: Uint8Array;
+      if (this.mode === "view") {
+        this.sourceBytes = new Uint8Array(0);
+        pdfBytes = bytes;
+      } else {
+        this.sourceBytes = bytes;
+        pdfBytes = bytes.slice();
+      }
+      const model = await loadDocument(pdfBytes);
       this.model = model;
-      this.bindOverlaySrc(this.sourceBytes, model.pageCount);
-      this.toolbar.setStatus("Preparing pages…", "loading");
-      await model.loadAllPages((loaded, total) => this.toolbar.setProgress(loaded, total));
+      if (this.mode === "view") {
+        this.doc.setStateSrc({ sha256: "", pageCount: model.pageCount });
+      } else {
+        this.bindOverlaySrc(this.sourceBytes, model.pageCount);
+      }
+      // Load ONLY Page 1 before laying out and rendering Page 1. Unloaded
+      // pages use Page 1's dimensions as an initial estimate and fetch lazily
+      // on demand as the user scrolls, searches, opens thumbs, or redacts.
+      if (model.pageCount > 0) {
+        await model.ensurePage(0);
+      }
       this.toolbar.setProgress(0, 0);
       this.mountPages();
-      this.sidebar.setOutline(await model.getOutline());
       this.sidebar.buildThumbs();
+      void model.getOutline().then(
+        (nodes) => this.sidebar.setOutline(nodes),
+        () => { /* best-effort */ }
+      );
       // Resolve the fit-width/fit-page scale BEFORE the first layout + render.
-      // Previously the first page-1 render ran at the default scale=1 and the
-      // ready signal (`state.rendered`) fired on THAT render; the
-      // ResizeObserver then recomputed fit-width ~600ms later and evicted +
-      // re-rendered page 1 — so anything reading "rendered" worked against
-      // geometry that was about to change. computeScale reads scrollEl
-      // clientWidth, which is final by now (attach happened at boot and the
-      // sidebar is already laid out above), so the first render is already at
-      // the settled size and the later RO-driven relayout finds scale
-      // unchanged and does no eviction.
       this.scale = this.computeScale();
       this.computeLayout(true);
       // Kick off the first render (page 1, in view) then the render loop.
@@ -644,6 +654,32 @@ class PdfViewer {
       this.inFlight = null;
     }
   }
+  private reconcilePageGeom(pageIndex: number): void {
+    const model = this.model;
+    const rt = this.pages[pageIndex];
+    if (!model || !rt) return;
+    const g = model.geom(pageIndex, this.scale, this.rotation);
+    const w = Math.floor(g.cssW);
+    const h = Math.floor(g.cssH);
+    const prevW = parseInt(rt.slot.style.width, 10) || 0;
+    const prevH = parseInt(rt.slot.style.height, 10) || 0;
+    if (prevW === w && prevH === h) return;
+    const delta = h - prevH;
+    rt.slot.style.width = w + "px";
+    rt.slot.style.height = h + "px";
+    if (delta !== 0) {
+      for (let i = pageIndex + 1; i <= this.pages.length; i++) {
+        this.cumTops[i] += delta;
+      }
+      this.totalHeight += delta;
+      this.pagesEl.style.height = this.totalHeight + "px";
+      // Keep the viewport anchored if a page above the current scroll top resized.
+      if (this.cumTops[pageIndex] + prevH < this.scrollEl.scrollTop) {
+        this.scrollEl.scrollTop += delta;
+      }
+    }
+  }
+
   private pumpRender(): void {
     if (this.inFlight) return;
     if (!this.model || this.renderQueue.length === 0) return;
@@ -651,10 +687,33 @@ class PdfViewer {
     const rt = this.pages[pageIndex];
     if (!rt || rt.rendered) { this.pumpRender(); return; }
     const page = this.model.getPage(pageIndex);
-    if (!page) { this.pumpRender(); return; }
-    const viewport = this.model.viewportFor(pageIndex, this.scale, this.rotation);
     rt.gen++;
     const gen = rt.gen;
+    if (!page) {
+      let cancelled = false;
+      this.inFlight = { pageIndex, task: { cancel: () => { cancelled = true; } }, gen };
+      this.model.ensurePage(pageIndex).then(
+        (loaded) => {
+          if (cancelled || !this.model || rt.gen !== gen) {
+            if (this.inFlight && this.inFlight.gen === gen && this.inFlight.pageIndex === pageIndex) {
+              this.inFlight = null;
+            }
+            this.pumpRender();
+            return;
+          }
+          this.reconcilePageGeom(pageIndex);
+          this.renderLoadedPage(pageIndex, rt, loaded, gen);
+        },
+        (e: unknown) => this.onRenderError(pageIndex, e, gen)
+      );
+      return;
+    }
+    this.renderLoadedPage(pageIndex, rt, page, gen);
+  }
+
+  private renderLoadedPage(pageIndex: number, rt: PageRuntime, page: PDFPageProxy, gen: number): void {
+    if (!this.model) return;
+    const viewport = this.model.viewportFor(pageIndex, this.scale, this.rotation);
     rt.placeholder.removeAttribute("hidden");
     const { task } = startRender(page, rt.canvas, viewport);
     this.inFlight = { pageIndex, task: { cancel: () => task.cancel() }, gen };

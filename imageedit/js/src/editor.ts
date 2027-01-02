@@ -47,10 +47,13 @@ type Tool = "select" | "crop" | "rect" | "arrow" | "text" | "redact";
 
 let canvas: HTMLCanvasElement | null = null;
 let ctx: CanvasRenderingContext2D | null = null;
+let overlayCanvas: HTMLCanvasElement | null = null;
+let overlayCtx: CanvasRenderingContext2D | null = null;
 let statusEl: HTMLElement | null = null;
 let textInput: HTMLInputElement | null = null;
 let fileInput: HTMLInputElement | null = null;
 let messageListener: ((event: MessageEvent) => void) | null = null;
+let canvasResizeObserver: ResizeObserver | null = null;
 
 let srcRaster: Raster | null = null;
 let srcDigest = ""; // sha256 hex of the source bytes, when computable
@@ -64,7 +67,11 @@ let strokeWidth = 4;
 let glyphScale = 4;
 let dragFrom: [number, number] | null = null; // output-space drag origin
 let dragCurrent: [number, number] | null = null;
-let baseImageData: ImageData | null = null; // compose(doc) at drag start
+let dragRaf = 0;
+let cachedCanvasRect: DOMRect | null = null;
+let cachedImageData: ImageData | null = null;
+let cachedOutRaster: Raster | null = null;
+let previewSeq = 0;
 let idCounter = 0;
 const undoStack: string[] = [];
 
@@ -275,20 +282,44 @@ function redraw(): void {
   if (!srcRaster || !canvas || !ctx) return;
   let result;
   try {
-    result = compose(srcRaster, doc);
+    result = compose(srcRaster, doc, { includePre: false, reuseOut: cachedOutRaster });
   } catch (err) {
     setStatus(`Preview error: ${String(err)}`);
     return;
   }
-  if (canvas.width !== result.width || canvas.height !== result.height) {
-    canvas.width = result.width;
-    canvas.height = result.height;
+  const w = result.width;
+  const h = result.height;
+  if (canvas.width !== w || canvas.height !== h) {
+    canvas.width = w;
+    canvas.height = h;
+    if (overlayCanvas) {
+      overlayCanvas.width = w;
+      overlayCanvas.height = h;
+    }
+    cachedCanvasRect = null;
     sendEvent("resize", { height: canvas.height + 96 });
   }
-  const imageData = result.out.toImageData();
-  ctx.putImageData(imageData, 0, 0);
-  baseImageData = imageData;
+  if (!cachedImageData || cachedImageData.width !== w || cachedImageData.height !== h) {
+    // Share the ImageData backing buffer with cachedOutRaster so subsequent
+    // edits compose straight into it with zero extra allocation or copy.
+    cachedImageData = new ImageData(new Uint8ClampedArray(result.out.data), w, h);
+    cachedOutRaster = new Raster(w, h, cachedImageData.data);
+  } else if (result.out.data !== cachedImageData.data) {
+    cachedImageData.data.set(result.out.data);
+  }
+  ctx.putImageData(cachedImageData, 0, 0);
+  clearOverlay();
   schedulePreview();
+}
+
+function clearOverlay(): void {
+  if (dragRaf) {
+    window.cancelAnimationFrame(dragRaf);
+    dragRaf = 0;
+  }
+  if (overlayCtx && overlayCanvas && overlayCanvas.width > 0 && overlayCanvas.height > 0) {
+    overlayCtx.clearRect(0, 0, overlayCanvas.width, overlayCanvas.height);
+  }
 }
 
 function schedulePreview(): void {
@@ -300,23 +331,37 @@ function schedulePreview(): void {
  *  (which cannot reach into the opaque frame) can set it beside the
  *  server-rendered export — the live, visible preview-vs-server agreement. */
 function sendPreview(): void {
-  if (!canvas) return;
+  if (!canvas || canvas.width === 0 || canvas.height === 0) return;
+  const seq = ++previewSeq;
+  const width = canvas.width;
+  const height = canvas.height;
+  const emitDataUrl = (dataUrl: string): void => {
+    if (seq !== previewSeq) return;
+    sendEvent("previewRender", { dataUrl, width, height });
+  };
   try {
-    sendEvent("previewRender", {
-      dataUrl: canvas.toDataURL("image/png"),
-      width: canvas.width,
-      height: canvas.height,
-    });
+    if (typeof canvas.toBlob === "function") {
+      canvas.toBlob((blob) => {
+        if (!blob || seq !== previewSeq) return;
+        const reader = new FileReader();
+        reader.onload = () => {
+          if (typeof reader.result === "string") emitDataUrl(reader.result);
+        };
+        reader.readAsDataURL(blob);
+      }, "image/png");
+      return;
+    }
+    emitDataUrl(canvas.toDataURL("image/png"));
   } catch {
-    // toDataURL failing costs the demo its readout, not the editor its doc.
+    // toDataURL/toBlob failing costs the demo its readout, not the editor its doc.
   }
 }
 
 // --- pointer interactions ---------------------------------------------------
 
-function canvasPoint(ev: PointerEvent): [number, number] | null {
+function canvasPoint(ev: PointerEvent, useCachedRect = false): [number, number] | null {
   if (!canvas) return null;
-  const rect = canvas.getBoundingClientRect();
+  const rect = useCachedRect && cachedCanvasRect ? cachedCanvasRect : canvas.getBoundingClientRect();
   if (rect.width === 0 || rect.height === 0) return null;
   // CSS-scaled display px → output px.
   const outX = Math.round(((ev.clientX - rect.left) * canvas.width) / rect.width);
@@ -333,44 +378,62 @@ function sourcePoint(ev: PointerEvent): [number, number] | null {
 }
 
 function onPointerDown(ev: PointerEvent): void {
-  if (!srcRaster || tool === "select") return;
+  if (!srcRaster || !canvas || tool === "select") return;
   if (tool === "text") {
     placeText(ev);
     return;
   }
-  const out = canvasPoint(ev);
+  cachedCanvasRect = canvas.getBoundingClientRect();
+  const out = canvasPoint(ev, true);
   if (!out) return;
   dragFrom = out;
   dragCurrent = out;
-  if (canvas) canvas.setPointerCapture(ev.pointerId);
+  if (overlayCanvas && (overlayCanvas.width !== canvas.width || overlayCanvas.height !== canvas.height)) {
+    overlayCanvas.width = canvas.width;
+    overlayCanvas.height = canvas.height;
+  }
+  canvas.setPointerCapture(ev.pointerId);
 }
 
 function onPointerMove(ev: PointerEvent): void {
-  if (!dragFrom || !canvas || !ctx || !baseImageData) return;
-  const out = canvasPoint(ev);
+  if (!dragFrom || !canvas) return;
+  const out = canvasPoint(ev, true);
   if (!out) return;
   dragCurrent = out;
-  // Ghost preview: base frame + the in-progress shape. The ghost may use
-  // canvas AA freely — it is transient; the committed op re-renders through
-  // the integer pipeline on pointerup.
-  ctx.putImageData(baseImageData, 0, 0);
-  drawGhost(dragFrom, out);
+  // Coalesce high-frequency pointer moves into one rAF paint on the
+  // transparent overlay canvas — zero putImageData calls during drag.
+  if (!dragRaf) {
+    dragRaf = window.requestAnimationFrame(paintDragGhost);
+  }
+}
+
+function paintDragGhost(): void {
+  dragRaf = 0;
+  if (!dragFrom || !dragCurrent) return;
+  if (overlayCtx && overlayCanvas) {
+    overlayCtx.clearRect(0, 0, overlayCanvas.width, overlayCanvas.height);
+    drawGhost(overlayCtx, dragFrom, dragCurrent);
+  } else if (ctx && cachedImageData) {
+    ctx.putImageData(cachedImageData, 0, 0);
+    drawGhost(ctx, dragFrom, dragCurrent);
+  }
 }
 
 function onPointerUp(ev: PointerEvent): void {
   if (!dragFrom || !dragCurrent || !srcRaster) {
     dragFrom = null;
     dragCurrent = null;
+    clearOverlay();
     return;
   }
   const from = dragFrom;
   const to = dragCurrent;
   dragFrom = null;
   dragCurrent = null;
+  clearOverlay();
   const dist = Math.abs(to[0] - from[0]) + Math.abs(to[1] - from[1]);
   if (dist < 3) {
-    redraw(); // a tap is not a shape
-    return;
+    return; // a tap is not a shape; main canvas was untouched
   }
   const crop = effectiveCrop(srcRaster, doc.crop);
   const s1 = displayToSource(from[0], from[1], crop, doc.rotate);
@@ -441,46 +504,45 @@ function applyCrop(rect: Rect): void {
   }
 }
 
-function drawGhost(from: [number, number], to: [number, number]): void {
-  if (!ctx) return;
+function drawGhost(targetCtx: CanvasRenderingContext2D, from: [number, number], to: [number, number]): void {
   const x = Math.min(from[0], to[0]);
   const y = Math.min(from[1], to[1]);
   const w = Math.abs(to[0] - from[0]);
   const h = Math.abs(to[1] - from[1]);
-  ctx.save();
+  targetCtx.save();
   if (tool === "redact") {
-    ctx.fillStyle = "rgba(0,0,0,0.55)";
-    ctx.fillRect(x, y, w, h);
-    ctx.strokeStyle = "#ffffff";
-    ctx.lineWidth = 1;
-    ctx.strokeRect(x, y, w, h);
+    targetCtx.fillStyle = "rgba(0,0,0,0.55)";
+    targetCtx.fillRect(x, y, w, h);
+    targetCtx.strokeStyle = "#ffffff";
+    targetCtx.lineWidth = 1;
+    targetCtx.strokeRect(x, y, w, h);
   } else if (tool === "crop") {
     // Dim everything outside the candidate crop: four band fills, no
     // self-drawImage (a canvas drawn onto itself after the dim would copy
     // the dim).
-    ctx.fillStyle = "rgba(0,0,0,0.45)";
-    ctx.fillRect(0, 0, ctx.canvas.width, y);
-    ctx.fillRect(0, y + h, ctx.canvas.width, ctx.canvas.height - y - h);
-    ctx.fillRect(0, y, x, h);
-    ctx.fillRect(x + w, y, ctx.canvas.width - x - w, h);
-    ctx.strokeStyle = "#ffffff";
-    ctx.setLineDash([6, 4]);
-    ctx.lineWidth = 1;
-    ctx.strokeRect(x, y, w, h);
+    targetCtx.fillStyle = "rgba(0,0,0,0.45)";
+    targetCtx.fillRect(0, 0, targetCtx.canvas.width, y);
+    targetCtx.fillRect(0, y + h, targetCtx.canvas.width, targetCtx.canvas.height - y - h);
+    targetCtx.fillRect(0, y, x, h);
+    targetCtx.fillRect(x + w, y, targetCtx.canvas.width - x - w, h);
+    targetCtx.strokeStyle = "#ffffff";
+    targetCtx.setLineDash([6, 4]);
+    targetCtx.lineWidth = 1;
+    targetCtx.strokeRect(x, y, w, h);
   } else if (tool === "arrow") {
-    ctx.strokeStyle = color;
-    ctx.lineWidth = strokeWidth;
-    ctx.lineCap = "round";
-    ctx.beginPath();
-    ctx.moveTo(from[0], from[1]);
-    ctx.lineTo(to[0], to[1]);
-    ctx.stroke();
+    targetCtx.strokeStyle = color;
+    targetCtx.lineWidth = strokeWidth;
+    targetCtx.lineCap = "round";
+    targetCtx.beginPath();
+    targetCtx.moveTo(from[0], from[1]);
+    targetCtx.lineTo(to[0], to[1]);
+    targetCtx.stroke();
   } else {
-    ctx.strokeStyle = color;
-    ctx.lineWidth = strokeWidth;
-    ctx.strokeRect(x, y, w, h);
+    targetCtx.strokeStyle = color;
+    targetCtx.lineWidth = strokeWidth;
+    targetCtx.strokeRect(x, y, w, h);
   }
-  ctx.restore();
+  targetCtx.restore();
 }
 
 function placeText(ev: PointerEvent): void {
@@ -646,10 +708,22 @@ function announceReady(): void {
   });
 }
 
+function invalidateCanvasRect(): void {
+  cachedCanvasRect = null;
+}
+
 function teardown(): void {
   window.clearTimeout(docChangedTimer);
   window.clearTimeout(autosaveTimer);
   window.clearTimeout(previewTimer);
+  if (dragRaf) {
+    window.cancelAnimationFrame(dragRaf);
+    dragRaf = 0;
+  }
+  canvasResizeObserver?.disconnect();
+  canvasResizeObserver = null;
+  window.removeEventListener("resize", invalidateCanvasRect);
+  cachedCanvasRect = null;
   rejectAllPending({ code: "E_TEARDOWN", message: "frame torn down" });
   rejectBridge({ code: "E_TEARDOWN", message: "frame torn down" });
   if (messageListener) {
@@ -692,6 +766,8 @@ function bindToolbar(): void {
 function boot(): void {
   canvas = document.getElementById("ie-canvas") as HTMLCanvasElement | null;
   ctx = canvas ? canvas.getContext("2d", { willReadFrequently: true }) : null;
+  overlayCanvas = document.getElementById("ie-overlay") as HTMLCanvasElement | null;
+  overlayCtx = overlayCanvas ? overlayCanvas.getContext("2d") : null;
   statusEl = document.getElementById("ie-status");
   textInput = document.getElementById("ie-text") as HTMLInputElement | null;
   fileInput = document.getElementById("ie-file") as HTMLInputElement | null;
@@ -706,8 +782,13 @@ function boot(): void {
     canvas.addEventListener("pointercancel", () => {
       dragFrom = null;
       dragCurrent = null;
-      redraw();
+      clearOverlay();
     });
+    if (typeof ResizeObserver === "function") {
+      canvasResizeObserver = new ResizeObserver(invalidateCanvasRect);
+      canvasResizeObserver.observe(canvas);
+    }
+    window.addEventListener("resize", invalidateCanvasRect, { passive: true });
   }
 
   messageListener = createRouter({

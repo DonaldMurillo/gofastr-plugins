@@ -74,7 +74,10 @@
         </div>
       </div>
       <div class="ie-stage">
-        <canvas id="ie-canvas" role="img" aria-label="Image preview — composed locally from the operation list"></canvas>
+        <div class="ie-canvas-wrap">
+          <canvas id="ie-canvas" role="img" aria-label="Image preview — composed locally from the operation list"></canvas>
+          <canvas id="ie-overlay" aria-hidden="true"></canvas>
+        </div>
       </div>
       <p id="ie-status" class="ie-status" aria-live="polite">Requesting image over the bridge…</p>
     </div>
