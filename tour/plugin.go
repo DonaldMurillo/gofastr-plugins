@@ -249,8 +249,14 @@ func (p *Plugin) Init(app *framework.App) error {
 		}
 	}
 
+	a := hashedAssets()
 	srv := pluginhost.NewAssetServer(nil, RoutePrefix, nil)
-	srv.AddBytes(TourJSURL, "text/javascript; charset=utf-8", false, tourJSBytes)
+	srv.AddBytes(a.jsURL, "text/javascript; charset=utf-8", false, a.js,
+		pluginhost.WithCache(pluginhost.CachePublicImmutable))
+	srv.AddBytes(a.cssURL, "text/css; charset=utf-8", false, tourCSSBytes,
+		pluginhost.WithCache(pluginhost.CachePublicImmutable))
+	// Legacy unhashed routes kept for backward compatibility.
+	srv.AddBytes(TourJSURL, "text/javascript; charset=utf-8", false, a.js)
 	srv.AddBytes(TourCSSURL, "text/css; charset=utf-8", false, tourCSSBytes)
 	srv.Register(rt)
 
@@ -313,7 +319,7 @@ func (p *Plugin) allow(r *http.Request, cap string) bool {
 // The platform broker is NOT needed (the tour is a trusted host-page plugin,
 // no sandboxed iframe), so only the runtime script is injected.
 func UIHostOption() uihost.Option {
-	return uihost.WithExtraScripts(TourJSURL)
+	return uihost.WithExtraScripts(hashedAssets().jsURL)
 }
 
 // itoa avoids importing strconv just for the panic path above.

@@ -369,16 +369,18 @@ func (p *Plugin) Init(app *framework.App) error {
 	// AssetServer applies the framing/CORP/CSP relaxation (DECISIONS.md gotcha #1)
 	// and the fixed framedCSP (connect-src 'none', sandbox allow-scripts) to
 	// exactly these.
-	srv := pluginhost.NewAssetServer(framedAssets(), RoutePrefix, []pluginhost.AssetSpec{
-		{Name: "viewer.html", ContentType: "text/html; charset=utf-8", Framed: true},
-		{Name: "viewer.js", ContentType: "text/javascript; charset=utf-8", Framed: true},
-		{Name: "viewer.css", ContentType: "text/css; charset=utf-8", Framed: true},
-	})
+	frame := composeFrame()
+	srv := pluginhost.NewAssetServer(nil, RoutePrefix, nil)
+	srv.AddBytes(frame.url, "text/html; charset=utf-8", true, frame.html,
+		pluginhost.WithInlineScript(frame.script), pluginhost.WithCache(pluginhost.CachePublicImmutable))
+	srv.AddBytes(ViewerHTMLURL, "text/html; charset=utf-8", true, frame.rawHTML)
+	srv.AddBytes(ViewerJSURL, "text/javascript; charset=utf-8", true, frame.rawJS)
+	srv.AddBytes(ViewerCSSURL, "text/css; charset=utf-8", true, frame.rawCSS)
 	// Host-page (non-framed) scripts + the SPIKE sample PDF. The adapter and
 	// config.js are same-origin host-page fetches (no CORP relaxation); the
 	// sample PDF is served directly only for legacy callers — the frame itself
 	// receives its bytes over the bridge via /doc/{id}.
-	srv.AddBytes(AdapterScriptURL, "text/javascript; charset=utf-8", false, adapterJSBytes)
+	srv.AddBytes(AdapterScriptURL, "text/javascript; charset=utf-8", false, frame.adapter)
 	srv.AddBytes(ConfigScriptURL, "text/javascript; charset=utf-8", false, p.configScriptBytes())
 	srv.AddBytes(SamplePDFURL, "application/pdf", false, samplePDFBytes())
 	srv.Register(rt)

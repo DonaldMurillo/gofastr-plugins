@@ -228,7 +228,7 @@ test("across a full scan session the frame issues zero network requests", async 
 
   // The frame's own document and bundle are fetched by the HOST navigation, so
   // only requests the frame ITSELF initiates count — and there must be none.
-  const initiated = framedRequests.filter((r) => !/\/__gofastr\/plugin\/scanner\/(frame\.html|scan\.(js|css))/.test(r));
+  const initiated = framedRequests.filter((r) => !/\/__gofastr\/plugin\/scanner\/(frame\.html|scan(?:\.[0-9a-f]+)?\.(?:html|js|css))/.test(r));
   expect(initiated, initiated.join("\n")).toEqual([]);
 
   expectNoConsoleErrors(page);

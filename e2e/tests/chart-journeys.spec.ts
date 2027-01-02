@@ -192,7 +192,8 @@ test.describe("hydrated", () => {
       let resolveIntercepted!: () => void;
       const intercepted = new Promise<void>((r) => (resolveIntercepted = r));
       const held = new Promise<void>((r) => (releaseHeld = r));
-      await page.route(/__gofastr\/plugin\/chart\/chart\.html/, async (route) => {
+      const chartFrameRe = /__gofastr\/plugin\/chart\/chart(?:\.[0-9a-f]+)?\.html/;
+      await page.route(chartFrameRe, async (route) => {
         resolveIntercepted();
         await held; // hold the frame document until the SSR facts are read
         await route.continue();
@@ -218,7 +219,7 @@ test.describe("hydrated", () => {
         throw err;
       } finally {
         releaseHeld?.(); // never leave the route blocked on failure
-        await page.unroute(/__gofastr\/plugin\/chart\/chart\.html/);
+        await page.unroute(chartFrameRe);
       }
     }
     // Every dataset must have produced real labels on both sides.

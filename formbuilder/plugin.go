@@ -184,13 +184,15 @@ func (p *Plugin) Init(app *framework.App) error {
 	// and the fixed framedCSP (connect-src 'none', sandbox allow-scripts)
 	// to exactly these — the frame cannot save the schema itself; every
 	// save crosses the bridge.
-	srv := pluginhost.NewAssetServer(framedAssets(), RoutePrefix, []pluginhost.AssetSpec{
-		{Name: "builder.html", ContentType: "text/html; charset=utf-8", Framed: true},
-		{Name: "builder.js", ContentType: "text/javascript; charset=utf-8", Framed: true},
-		{Name: "builder.css", ContentType: "text/css; charset=utf-8", Framed: true},
-	})
+	frame := composeFrame()
+	srv := pluginhost.NewAssetServer(nil, RoutePrefix, nil)
+	srv.AddBytes(frame.url, "text/html; charset=utf-8", true, frame.html,
+		pluginhost.WithInlineScript(frame.script), pluginhost.WithCache(pluginhost.CachePublicImmutable))
+	srv.AddBytes(BuilderHTMLURL, "text/html; charset=utf-8", true, frame.rawHTML)
+	srv.AddBytes(BuilderJSURL, "text/javascript; charset=utf-8", true, frame.rawJS)
+	srv.AddBytes(BuilderCSSURL, "text/css; charset=utf-8", true, frame.rawCSS)
 	// Host-page (non-framed) script: the adapter.
-	srv.AddBytes(AdapterScriptURL, "text/javascript; charset=utf-8", false, adapterJSBytes)
+	srv.AddBytes(AdapterScriptURL, "text/javascript; charset=utf-8", false, frame.adapter)
 	srv.Register(rt)
 
 	// RPC route: the schema save signal. /save validates in Go and refuses

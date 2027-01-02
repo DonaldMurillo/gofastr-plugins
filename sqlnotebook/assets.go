@@ -1,8 +1,12 @@
 package sqlnotebook
 
 import (
+	"bytes"
+	"crypto/sha256"
 	"embed"
+	"encoding/hex"
 	"io/fs"
+	"sync"
 
 	"github.com/DonaldMurillo/gofastr-plugins/pluginhost"
 )
@@ -57,4 +61,78 @@ func assetSpecs() []pluginhost.AssetSpec {
 		{Name: "sql-wasm.js", ContentType: "text/javascript; charset=utf-8", Framed: true},
 		{Name: "sql-wasm.wasm", ContentType: "application/wasm", Framed: true},
 	}
+}
+
+type notebookFrame struct {
+	url, wasmURL       string
+	html               []byte
+	wasmJS, notebookJS []byte
+	rawHTML, rawWasmJS []byte
+	rawNotebookJS      []byte
+	wasmBytes          []byte
+	adapter            []byte
+}
+
+var (
+	composedOnce  sync.Once
+	composedFrame notebookFrame
+)
+
+func composeFrame() notebookFrame {
+	composedOnce.Do(func() {
+		read := func(name string) []byte {
+			b, err := fs.ReadFile(framedAssets(), name)
+			if err != nil {
+				panic("sqlnotebook: " + err.Error())
+			}
+			return b
+		}
+		swap := func(in []byte, old, new string) []byte {
+			if bytes.Count(in, []byte(old)) != 1 {
+				panic("sqlnotebook: assets do not have one " + old)
+			}
+			return bytes.Replace(in, []byte(old), []byte(new), 1)
+		}
+		inlineSafe := func(js []byte) []byte {
+			out := bytes.ReplaceAll(js, []byte("<!--"), []byte(`\x3c!--`))
+			return bytes.ReplaceAll(out, []byte("\r"), []byte(`\r`))
+		}
+		shortHash := func(b []byte) string {
+			sum := sha256.Sum256(b)
+			return hex.EncodeToString(sum[:8])
+		}
+
+		rawHTML := read("frame.html")
+		rawWasmJS := read("sql-wasm.js")
+		rawNotebookJS := read("notebook.js")
+		wasmBytes := read("sql-wasm.wasm")
+
+		wasmJS := inlineSafe(rawWasmJS)
+		notebookJS := inlineSafe(rawNotebookJS)
+
+		html := swap(rawHTML, `<script src="./sql-wasm.js"></script>`, "<script>"+string(wasmJS)+"</script>")
+		html = swap(html, `<script src="./notebook.js"></script>`, "<script>"+string(notebookJS)+"</script>")
+
+		frameHash := shortHash(html)
+		wasmHash := shortHash(wasmBytes)
+		frameURL := RoutePrefix + "/frame." + frameHash + ".html"
+		wasmURL := RoutePrefix + "/sql-wasm." + wasmHash + ".wasm"
+
+		adapter := swap(adapterJSBytes, `ROUTE_PREFIX + "/frame.html"`, `ROUTE_PREFIX + "/frame.`+frameHash+`.html"`)
+		adapter = swap(adapter, `ROUTE_PREFIX + "/sql-wasm.wasm"`, `ROUTE_PREFIX + "/sql-wasm.`+wasmHash+`.wasm"`)
+
+		composedFrame = notebookFrame{
+			url:           frameURL,
+			wasmURL:       wasmURL,
+			html:          html,
+			wasmJS:        wasmJS,
+			notebookJS:    notebookJS,
+			rawHTML:       rawHTML,
+			rawWasmJS:     rawWasmJS,
+			rawNotebookJS: rawNotebookJS,
+			wasmBytes:     wasmBytes,
+			adapter:       adapter,
+		}
+	})
+	return composedFrame
 }

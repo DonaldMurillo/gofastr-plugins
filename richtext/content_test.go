@@ -344,6 +344,16 @@ func TestFrameIsOneCachedDocument(t *testing.T) {
 	if notices := get(RoutePrefix + "/" + licensesFile).Body.String(); !strings.Contains(notices, "prosemirror-view") || !strings.Contains(notices, "markdown-it") {
 		t.Error("the licence notices are not served")
 	}
+
+	rtTrusted := router.New()
+	registerAssets(rtTrusted, true)
+	for _, u := range []string{frame.inlineJSURL, frame.scopedCSSURL} {
+		rec := httptest.NewRecorder()
+		rtTrusted.ServeHTTP(rec, httptest.NewRequest("GET", u, nil))
+		if rec.Code != 200 || !strings.Contains(rec.Header().Get("Cache-Control"), "immutable") {
+			t.Errorf("%s: %d, Cache-Control %q", u, rec.Code, rec.Header().Get("Cache-Control"))
+		}
+	}
 }
 
 func TestCatalogNamesAreTheEditors(t *testing.T) {

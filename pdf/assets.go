@@ -1,8 +1,12 @@
 package pdf
 
 import (
+	"bytes"
+	"crypto/sha256"
 	"embed"
+	"encoding/hex"
 	"io/fs"
+	"sync"
 )
 
 // assets holds the prebuilt frame artifacts produced by `npm run build` in
@@ -38,4 +42,54 @@ func samplePDFBytes() []byte {
 		panic("pdf: embed sample.pdf: " + err.Error())
 	}
 	return b
+}
+
+type viewerFrame struct {
+	url            string
+	html, script   []byte
+	rawHTML, rawJS []byte
+	rawCSS         []byte
+	adapter        []byte
+}
+
+var (
+	composedOnce  sync.Once
+	composedFrame viewerFrame
+)
+
+func composeFrame() viewerFrame {
+	composedOnce.Do(func() {
+		read := func(name string) []byte {
+			b, err := fs.ReadFile(framedAssets(), name)
+			if err != nil {
+				panic("pdf: " + err.Error())
+			}
+			return b
+		}
+		swap := func(in []byte, old, new string) []byte {
+			if bytes.Count(in, []byte(old)) != 1 {
+				panic("pdf: assets do not have one " + old)
+			}
+			return bytes.Replace(in, []byte(old), []byte(new), 1)
+		}
+		rawHTML := read("viewer.html")
+		rawJS := read("viewer.js")
+		rawCSS := read("viewer.css")
+		inlineJS := bytes.ReplaceAll(rawJS, []byte("<!--"), []byte(`\x3c!--`))
+		inlineJS = bytes.ReplaceAll(inlineJS, []byte("\r"), []byte(`\r`))
+		html := swap(rawHTML, `<link rel="stylesheet" href="./viewer.css" />`, "<style>\n"+string(rawCSS)+"\n</style>")
+		html = swap(html, `<script src="./viewer.js"></script>`, "<script>"+string(inlineJS)+"</script>")
+		sum := sha256.Sum256(html)
+		url := RoutePrefix + "/viewer." + hex.EncodeToString(sum[:8]) + ".html"
+		composedFrame = viewerFrame{
+			url:     url,
+			html:    html,
+			script:  inlineJS,
+			rawHTML: rawHTML,
+			rawJS:   rawJS,
+			rawCSS:  rawCSS,
+			adapter: swap(adapterJSBytes, `"`+ViewerHTMLURL+`"`, `"`+url+`"`),
+		}
+	})
+	return composedFrame
 }

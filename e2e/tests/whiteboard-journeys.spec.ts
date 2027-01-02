@@ -70,7 +70,7 @@ async function newRoomPage(context: BrowserContext, room: string): Promise<Page>
 }
 
 async function boardFrame(page: Page): Promise<Frame> {
-  const frame = page.frames().find((f) => f.url().includes("/__gofastr/plugin/whiteboard/board.html"));
+  const frame = page.frames().find((f) => /\/__gofastr\/plugin\/whiteboard\/board(?:\.[0-9a-f]+)?\.html/.test(f.url()));
   if (!frame) throw new Error("whiteboard frame not found");
   return frame;
 }
@@ -534,7 +534,7 @@ test("during a full collaborative session the frame issues zero network requests
     for (const page of [pageA, pageB]) {
       page.on("request", (req) => {
         const url = req.frame()?.url() ?? "";
-        if (url.includes("/__gofastr/plugin/whiteboard/board.html")) {
+        if (/\/__gofastr\/plugin\/whiteboard\/board(?:\.[0-9a-f]+)?\.html/.test(url)) {
           frameRequests.push(`${req.method()} ${req.url()}`);
         }
       });

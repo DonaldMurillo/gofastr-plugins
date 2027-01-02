@@ -40,15 +40,27 @@ func (p *Plugin) Init(app *framework.App) error {
 	mod := pluginhost.ClientModule{
 		Name:     Name,
 		Manifest: p.manifest,
-		Assets:   framedAssets(),
 	}
-	srv := mod.AssetServer(RoutePrefix, assetSpecs())
+	frame := composeFrame()
+	srv := mod.AssetServer(RoutePrefix, nil)
+	srv.AddBytes(frame.url, "text/html; charset=utf-8", true, frame.html,
+		pluginhost.WithInlineScript(frame.wasmJS),
+		pluginhost.WithInlineScript(frame.notebookJS),
+		pluginhost.WithCache(pluginhost.CachePublicImmutable))
+	srv.AddBytes(frame.wasmURL, "application/wasm", true, frame.wasmBytes,
+		pluginhost.WithCache(pluginhost.CachePublicImmutable))
+
+	// Legacy unhashed routes served from pre-loaded bytes (zero fs.ReadFile per request).
+	srv.AddBytes(FrameHTMLURL, "text/html; charset=utf-8", true, frame.rawHTML)
+	srv.AddBytes(NotebookJSURL, "text/javascript; charset=utf-8", true, frame.rawNotebookJS)
+	srv.AddBytes(SqlWasmJSURL, "text/javascript; charset=utf-8", true, frame.rawWasmJS)
+	srv.AddBytes(SqlWasmWasmURL, "application/wasm", true, frame.wasmBytes)
 
 	// Host-page (non-framed) script: the adapter (embedded in assets.go, the
 	// same treatment pdf and calendar give theirs). No config.js — the only
 	// instance state, the seed, rides the mount marker's data-fui-plugin-doc
 	// attribute, which is the channel the adapter reads.
-	srv.AddBytes(AdapterScriptURL, "text/javascript; charset=utf-8", false, adapterJSBytes)
+	srv.AddBytes(AdapterScriptURL, "text/javascript; charset=utf-8", false, frame.adapter)
 	srv.Register(rt)
 
 	if p.withDemoPage {

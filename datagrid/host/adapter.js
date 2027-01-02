@@ -287,6 +287,7 @@
   host.register("datagrid", {
     manifest: {
       entry:        GRID_HTML_URL,
+      cached:       /\.[0-9a-f]+\.html$/.test(GRID_HTML_URL),
       isolation:    "sandbox-iframe-opaque",
       sandbox:      ["allow-scripts"],
       capabilities: capabilities(),

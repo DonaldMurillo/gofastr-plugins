@@ -240,7 +240,7 @@ test("deep-scrolling past the cache bound leaves the frame holding at most the b
 
   // Read AG Grid's OWN cache state from inside the frame. Rows delivered
   // over the bridge is NOT evidence of what the frame retains — this is.
-  const gridFrame = page.frames().find((f) => f.url().includes("grid.html"));
+  const gridFrame = page.frames().find((f) => /grid(?:\.[0-9a-f]+)?\.html/.test(f.url()));
   expect(gridFrame, "the grid frame is attached").toBeTruthy();
   const state = await gridFrame!.evaluate(() => {
     const hook = (

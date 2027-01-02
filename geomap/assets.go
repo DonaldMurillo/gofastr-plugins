@@ -1,7 +1,10 @@
 package geomap
 
 import (
+	"crypto/sha256"
 	"embed"
+	"encoding/hex"
+	"sync"
 )
 
 // Embedded built runtime + overlay stylesheet. map.js is produced by `npm run
@@ -23,3 +26,27 @@ var mapCSSBytes []byte
 // Silence the unused-import lint when embed's only role is the directives
 // above: the directives ARE the use, but gofmt-go's vet is happy as-is.
 var _ = embed.FS{}
+
+type mapAssets struct {
+	jsURL  string
+	cssURL string
+}
+
+var (
+	assetsOnce sync.Once
+	assetsInfo mapAssets
+)
+
+func hashedAssets() mapAssets {
+	assetsOnce.Do(func() {
+		shortHash := func(b []byte) string {
+			sum := sha256.Sum256(b)
+			return hex.EncodeToString(sum[:8])
+		}
+		assetsInfo = mapAssets{
+			jsURL:  RoutePrefix + "/map." + shortHash(mapJSBytes) + ".js",
+			cssURL: RoutePrefix + "/map." + shortHash(mapCSSBytes) + ".css",
+		}
+	})
+	return assetsInfo
+}

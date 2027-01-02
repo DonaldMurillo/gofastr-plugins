@@ -366,6 +366,6 @@ func (p *Plugin) renderDemo(r *http.Request) render.HTML {
 	}
 	p.mu.Unlock()
 
-	page := fmt.Sprintf(demoPage, schemeFromCookie(r), tokens, Version, TourJSURL)
+	page := fmt.Sprintf(demoPage, schemeFromCookie(r), tokens, Version, hashedAssets().jsURL)
 	return render.HTML(strings.Replace(page, "{{SHELL_CSS}}", demoShellCSS, 1))
 }

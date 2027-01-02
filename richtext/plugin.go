@@ -13,7 +13,6 @@ import (
 	"github.com/DonaldMurillo/gofastr/core/render"
 	"github.com/DonaldMurillo/gofastr/core/router"
 	"github.com/DonaldMurillo/gofastr/framework"
-	hostplatform "github.com/DonaldMurillo/gofastr/framework/pluginhost"
 	"github.com/DonaldMurillo/gofastr/framework/uihost"
 )
 
@@ -233,24 +232,26 @@ func (p *Plugin) Init(app *framework.App) error {
 func registerAssets(rt *router.Router, trustedMount bool) {
 	// Client assets via the platform AssetServer (protocol-v1.md §2). Framed
 	// editor assets carry the framing/CORP/CSP relaxation; the broker adapter
-	// is a non-framed host-page script. Correct Content-Types; no-cache in dev.
-	specs := []pluginhost.AssetSpec{
-		{Name: "editor.html", ContentType: "text/html; charset=utf-8", Framed: true},
-		{Name: "editor.js", ContentType: "text/javascript; charset=utf-8", Framed: true},
-		{Name: "editor.css", ContentType: "text/css; charset=utf-8", Framed: true},
-		{Name: licensesFile, ContentType: "text/plain; charset=utf-8"},
-	}
-	if trustedMount {
-		// Host-page (non-framed) assets for the opt-out in-page mount.
-		specs = append(specs,
-			pluginhost.AssetSpec{Name: "editor-inline.js", ContentType: "text/javascript; charset=utf-8"},
-			pluginhost.AssetSpec{Name: "editor-scoped.css", ContentType: "text/css; charset=utf-8"},
-		)
-	}
-	srv := pluginhost.NewAssetServer(framedAssets(), RoutePrefix, specs)
+	// and trusted in-page assets are non-framed host-page resources. All routes
+	// serve pre-loaded byte slices (zero fs.ReadFile allocation per request).
 	frame := composeFrame()
+	srv := pluginhost.NewAssetServer(nil, RoutePrefix, nil)
 	srv.AddBytes(frame.url, "text/html; charset=utf-8", true, frame.html,
-		hostplatform.WithInlineScript(frame.script), hostplatform.WithCache(hostplatform.CachePublicImmutable))
+		pluginhost.WithInlineScript(frame.script), pluginhost.WithCache(pluginhost.CachePublicImmutable))
+	srv.AddBytes(EditorHTMLURL, "text/html; charset=utf-8", true, frame.rawHTML)
+	srv.AddBytes(EditorJSURL, "text/javascript; charset=utf-8", true, frame.script)
+	srv.AddBytes(EditorCSSURL, "text/css; charset=utf-8", true, frame.rawCSS)
+	srv.AddBytes(RoutePrefix+"/"+licensesFile, "text/plain; charset=utf-8", false, frame.licenses)
+	if trustedMount {
+		// Host-page (non-framed) assets for the opt-out in-page mount: content-hashed
+		// immutable routes plus legacy unhashed routes for backward compatibility.
+		srv.AddBytes(frame.inlineJSURL, "text/javascript; charset=utf-8", false, frame.inlineJS,
+			pluginhost.WithCache(pluginhost.CachePublicImmutable))
+		srv.AddBytes(frame.scopedCSSURL, "text/css; charset=utf-8", false, frame.scopedCSS,
+			pluginhost.WithCache(pluginhost.CachePublicImmutable))
+		srv.AddBytes(InlineJSURL, "text/javascript; charset=utf-8", false, frame.inlineJS)
+		srv.AddBytes(ScopedCSSURL, "text/css; charset=utf-8", false, frame.scopedCSS)
+	}
 	srv.AddBytes(BrokerScriptURL, "text/javascript; charset=utf-8", false, frame.broker)
 	srv.Register(rt)
 }

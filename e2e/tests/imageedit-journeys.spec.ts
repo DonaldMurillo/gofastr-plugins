@@ -368,9 +368,11 @@ test("mounts sandboxed (allow-scripts, no allow-same-origin), no console errors,
   // assets. The /img fetch ran in the host adapter (main frame), invisible
   // to this filter — which is the point: the frame never fetched anything.
   const frameReqs = frameRequests.get(page)!;
-  const offenders = frameReqs.filter(
-    (p) => p !== `${STATIC}editor.html` && p !== `${STATIC}editor.js` && p !== `${STATIC}editor.css`
-  );
+  const isStaticAsset = (p: string) =>
+    /^editor(?:\.[0-9a-f]+)?\.html$/.test(p.slice(STATIC.length)) ||
+    p === `${STATIC}editor.js` ||
+    p === `${STATIC}editor.css`;
+  const offenders = frameReqs.filter((p) => !p.startsWith(STATIC) || !isStaticAsset(p));
   expect(offenders, `frame issued non-asset requests: ${offenders.join(", ")}`).toEqual([]);
 
   expect(consoleErrors.get(page)!).toEqual([]);
@@ -608,7 +610,10 @@ test("loading a local image inside the frame crosses the bridge, not the network
     .get(page)!
     .filter(
       (p) =>
-        p !== `${STATIC}editor.html` && p !== `${STATIC}editor.js` && p !== `${STATIC}editor.css`
+        !p.startsWith(STATIC) ||
+        (!/^editor(?:\.[0-9a-f]+)?\.html$/.test(p.slice(STATIC.length)) &&
+          p !== `${STATIC}editor.js` &&
+          p !== `${STATIC}editor.css`)
     );
   expect(offenders).toEqual([]);
   expect(consoleErrors.get(page)!).toEqual([]);
