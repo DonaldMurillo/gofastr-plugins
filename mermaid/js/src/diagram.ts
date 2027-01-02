@@ -86,6 +86,11 @@ function configureMermaid(tokens: unknown): void {
       securityLevel: "strict", // no inline event handlers / no html labels escape
       theme: mermaidTheme,
       themeVariables: themeVars,
+      // Mermaid 12 switched defaults to `look: "neo"` and `layout: "elk"`.
+      // Pin the v11 defaults here so existing diagrams keep their look and
+      // layout; per-diagram frontmatter / init directives still override these.
+      look: "classic",
+      layout: "dagre",
       flowchart: { htmlLabels: false, curve: "basis" },
       fontFamily: "inherit",
     });

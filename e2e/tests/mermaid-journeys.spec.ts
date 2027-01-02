@@ -70,3 +70,38 @@ test("editing the source autosaves and survives a reload (the previously-dead sa
   await ready(page);
   await expect(source(page)).toHaveValue(/Alice->>Bob: Hello/);
 });
+
+test("defaults to classic look and dagre layout, while front matter and init directives still win", async ({
+  page,
+}) => {
+  const frame = page.frameLocator("iframe");
+  const ta = source(page);
+  const flowchart = "graph LR\n  A[Start] --> B[End]\n  A --> C[Other]";
+
+  // 1. Plain diagram with no directives must keep the v11 defaults:
+  //    classic look (data-look="classic") and dagre curved edges (cubic C).
+  await ta.click();
+  await ta.fill(flowchart);
+  const firstNode = frame.locator("svg g.node").first();
+  const firstEdge = frame.locator("svg path.flowchart-link").first();
+  await expect(firstNode).toHaveAttribute("data-look", "classic", { timeout: 15_000 });
+  await expect
+    .poll(async () => (await firstEdge.getAttribute("d")) ?? "", { timeout: 15_000 })
+    .toMatch(/[Cc]/);
+
+  // 2. YAML front matter overrides both look and layout (ELK draws orthogonal L/Q paths).
+  await ta.fill(`---\nconfig:\n  look: neo\n  layout: elk\n---\n${flowchart}`);
+  await expect(firstNode).toHaveAttribute("data-look", "neo", { timeout: 15_000 });
+  await expect
+    .poll(async () => (await firstEdge.getAttribute("d")) ?? "", { timeout: 15_000 })
+    .toMatch(/Q/);
+  expect((await firstEdge.getAttribute("d")) ?? "").not.toMatch(/[Cc]/);
+
+  // 3. %%{init: ...}%% directive also overrides both defaults.
+  await ta.fill(`%%{init: {"look": "neo", "layout": "elk"}}%%\n${flowchart}`);
+  await expect(firstNode).toHaveAttribute("data-look", "neo", { timeout: 15_000 });
+  await expect
+    .poll(async () => (await firstEdge.getAttribute("d")) ?? "", { timeout: 15_000 })
+    .toMatch(/Q/);
+  expect((await firstEdge.getAttribute("d")) ?? "").not.toMatch(/[Cc]/);
+});

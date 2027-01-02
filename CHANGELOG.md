@@ -21,6 +21,20 @@ All notable changes to gofastr-plugins. Follows
   fixes, `es-toolkit` `compat/template` injection, and `katex` prototype-pollution
   trust bypass), rebuilding `diagram.js`, and updating the bundled-version labels
   on `/mermaid`.
+  - **Major version & bundle size:** Mermaid `11.x` pins `katex ^0.16.x`, so
+    picking up the KaTeX fix required moving to Mermaid `12.4.1` (Node `>=22.12`
+    to build, Safari 17.4+ / ES2024 at runtime). Mermaid 12 bundles `elkjs`
+    unconditionally in its npm package (`@mermaid-js/tiny` omits KaTeX, mindmap,
+    and architecture diagrams and is CDN-only), so `mermaid/assets/diagram.js`
+    grows from **3.46 MB raw / 961 KB gzip** (`3,459,472` / `961,413` B) to
+    **5.57 MB raw / 1.61 MB gzip** (`5,565,444` / `1,610,888` B).
+  - **Look and layout:** the plugin explicitly defaults to `look: "classic"` and
+    `layout: "dagre"` in `mermaid.initialize(...)` so existing diagrams keep their
+    v11 appearance and layout (per-diagram YAML front matter and `%%{init}%%`
+    directives still override both). Sequence and state diagrams are unchanged;
+    on flowcharts, Mermaid 12's `wrappingWidth: 120` / `minNodeWidth: 120`
+    defaults wrap longer node labels slightly earlier and widen short nodes, and
+    KaTeX `0.18.10` prefers the browser's math font before Times New Roman.
 
 ### Added — richtext edits GoFastr articles (unreleased)
 
