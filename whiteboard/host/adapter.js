@@ -246,14 +246,16 @@
       pushStatus(s);
     };
     if (!s.onPageHide) {
-      s.onPageHide = function () {
+      s.onPageHide = function (ev) {
         var cur = s.es;
         s.es = null;
         s.connected = false;
+        s.suspendedOnPageHide = !!(cur && ev && ev.persisted);
         if (cur) cur.close();
       };
       s.onPageShow = function (ev) {
-        if (ev && ev.persisted && !s.es && s.room) {
+        if (ev && ev.persisted && s.suspendedOnPageHide && !s.es && s.syncEnabled && s.docId) {
+          s.suspendedOnPageHide = false;
           connect(s);
         }
       };
@@ -266,6 +268,7 @@
     var was = s.es;
     s.es = null;
     s.connected = false;
+    s.suspendedOnPageHide = false;
     s.participants = 0;
     if (was) was.close();
     if (s.onPageHide) {
