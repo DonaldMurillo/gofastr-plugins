@@ -611,7 +611,11 @@ jobs:
         run: |
           set -euo pipefail
           export E2E_BIN_DIR="$GITHUB_WORKSPACE/e2e-bin"
-          mapfile -t specs < <(node shard.mjs "${{ matrix.shard }}/${{ matrix.total }}" --engine=webkit)
+          shard_out=$(node shard.mjs "${{ matrix.shard }}/${{ matrix.total }}" --engine=webkit)
+          specs=()
+          if [ -n "$shard_out" ]; then
+            mapfile -t specs <<< "$shard_out"
+          fi
           if [ "${#specs[@]}" -eq 0 ]; then
             echo "No specs assigned to this shard."
             exit 0
@@ -674,7 +678,11 @@ jobs:
           E2E_SPECS: ${{ needs.changes.outputs.e2e_specs }}
         run: |
           set -euo pipefail
-          mapfile -t specs < <(node shard.mjs "${{ matrix.shard }}/${{ matrix.total }}" --engine=chromium)
+          shard_out=$(node shard.mjs "${{ matrix.shard }}/${{ matrix.total }}" --engine=chromium)
+          specs=()
+          if [ -n "$shard_out" ]; then
+            mapfile -t specs <<< "$shard_out"
+          fi
           if [ "${#specs[@]}" -eq 0 ]; then
             echo "No specs assigned to this shard."
             exit 0

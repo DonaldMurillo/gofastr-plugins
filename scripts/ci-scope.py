@@ -202,7 +202,7 @@ def plan_for_files(files: list[str]) -> dict[str, str]:
                     all_shots = True
                     continue
                 if spec.endswith(".spec.ts"):
-                    if not DESKTOP_EXCLUDED_SPEC_RE.search(spec):
+                    if not DESKTOP_EXCLUDED_SPEC_RE.search(spec) and Path(p).is_file():
                         e2e_specs.add(spec)
                     continue
             return full_plan()
