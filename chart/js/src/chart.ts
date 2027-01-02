@@ -73,6 +73,11 @@ function renderChart(): void {
   // Grid, stroke weight, and the r=3.5 value dots mirror the SSR's
   // chartStyleCSS/writeDots treatment so both renderers carry the same
   // visual weight — only interaction (tip) is frame-only.
+  // Omit individual <circle> marks on dense line/area series (> 300 points)
+  // so 10k-point charts do not flood SVG DOM with thousands of circles; keep
+  // full hover interaction via the line mark's built-in pointer tip.
+  const DENSE_DOT_THRESHOLD = 300;
+  const showValueDots = data.length <= DENSE_DOT_THRESHOLD;
   const marks: Plot.Markish[] = [];
   const valueDots = (): Plot.Markish =>
     Plot.dot(data, {
@@ -87,11 +92,21 @@ function renderChart(): void {
   switch (spec.type) {
     case "line":
       marks.push(
-        Plot.line(data, { x: "x", y: "y", z: "name", stroke: "name", strokeWidth: 2.5, sort: "x" }),
+        Plot.line(data, {
+          x: "x",
+          y: "y",
+          z: "name",
+          stroke: "name",
+          strokeWidth: 2.5,
+          sort: "x",
+          ...(showValueDots ? {} : { tip: true }),
+        })
+      );
+      if (showValueDots) {
         // Value dots double as hover targets — a filled dot hit-tests, so
         // no separate transparent tip layer is needed.
-        valueDots()
-      );
+        marks.push(valueDots());
+      }
       break;
     case "area":
       marks.push(
@@ -109,9 +124,19 @@ function renderChart(): void {
           fillOpacity: 0.18,
           sort: "x",
         }),
-        Plot.lineY(data, { x: "x", y: "y", z: "name", stroke: "name", strokeWidth: 2.5, sort: "x" }),
-        valueDots()
+        Plot.lineY(data, {
+          x: "x",
+          y: "y",
+          z: "name",
+          stroke: "name",
+          strokeWidth: 2.5,
+          sort: "x",
+          ...(showValueDots ? {} : { tip: true }),
+        })
       );
+      if (showValueDots) {
+        marks.push(valueDots());
+      }
       break;
     case "bar": {
       // barY would force a BAND x scale and stack — both wrong for

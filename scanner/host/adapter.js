@@ -245,12 +245,31 @@
       pendingFiles[seq] = entry;
     }
     try {
-      api.sendEvent("scanFrame", {
+      var params = {
         seq: seq,
         width: payload.width,
         height: payload.height,
         gray: payload.gray
-      });
+      };
+      // Zero-copy transfer of the grayscale ArrayBuffer when the view owns
+      // the whole buffer (true for every toGray() output; payload.gray is not
+      // read again after send). Falls back to api.sendEvent otherwise.
+      if (
+        api.iframe &&
+        api.iframe.contentWindow &&
+        payload.gray &&
+        payload.gray.buffer instanceof ArrayBuffer &&
+        payload.gray.byteOffset === 0 &&
+        payload.gray.byteLength === payload.gray.buffer.byteLength
+      ) {
+        api.iframe.contentWindow.postMessage(
+          { v: 1, type: "event", src: "host", method: "scanFrame", params: params, result: null, error: null },
+          "*",
+          [payload.gray.buffer]
+        );
+      } else {
+        api.sendEvent("scanFrame", params);
+      }
     } catch (e) {
       // The iframe went away between checks (SPA nav race): stop quietly.
       inFlight = 0;

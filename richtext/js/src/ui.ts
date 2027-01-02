@@ -786,6 +786,11 @@ class DragHandle {
   targetIndex?: number | null;
   fromNode?: PMNode | null;
   fromStart?: number;
+  trackRaf: number | null = null;
+  pendingTrackX = 0;
+  pendingTrackY = 0;
+  pendingTrackBlockEl: Node | null = null;
+  lastHoverBlockEl: Node | null = null;
 
   constructor(view: EditorView) {
     this.view = view;
@@ -852,25 +857,62 @@ class DragHandle {
       this.hideTimer = null;
     }
   }
+  cancelTrack() {
+    if (this.trackRaf != null) {
+      cancelAnimationFrame(this.trackRaf);
+      this.trackRaf = null;
+    }
+  }
   update(view: EditorView, prevState: EditorState) {
     this.view = view;
+    if (prevState.doc !== view.state.doc) {
+      this.lastHoverBlockEl = null;
+    }
+  }
+  private topLevelBlockEl(target: EventTarget | null): Node | null {
+    if (!(target instanceof Node)) return null;
+    const dom = view_dom(this.view);
+    let cur: Node | null = target;
+    while (cur && cur !== dom) {
+      if (cur.parentNode === dom) return cur;
+      cur = cur.parentNode;
+    }
+    return null;
   }
   track(e: MouseEvent) {
     if (this.active) return;
     this.cancelHide();
-    const block = this.blockAtPoint(e.clientX, e.clientY);
+    const blockEl = this.topLevelBlockEl(e.target);
+    if (blockEl && blockEl === this.lastHoverBlockEl && this.handle && this.handle.style.display !== "none") {
+      return;
+    }
+    this.pendingTrackX = e.clientX;
+    this.pendingTrackY = e.clientY;
+    this.pendingTrackBlockEl = blockEl;
+    if (this.trackRaf != null) return;
+    this.trackRaf = requestAnimationFrame(() => {
+      this.trackRaf = null;
+      this.flushTrack();
+    });
+  }
+  private flushTrack() {
+    if (this.active || !this.handle) return;
+    const block = this.blockAtPoint(this.pendingTrackX, this.pendingTrackY);
     if (!block) {
       this.hideHandle();
       return;
     }
     const coords = this.view.coordsAtPos(block.start);
-    const handle = this.handle!;
+    const handle = this.handle;
     handle.style.display = "flex";
     handle.style.left = `${Math.max(1, Math.round(coords.left - 26))}px`;
     handle.style.top = `${Math.round(coords.top - 2)}px`;
     this.currentBlock = block;
+    this.lastHoverBlockEl = this.pendingTrackBlockEl;
   }
   hideHandle() {
+    this.cancelTrack();
+    this.lastHoverBlockEl = null;
     if (!this.active && this.handle) this.handle.style.display = "none";
   }
   blockAtPoint(x: number, y: number): BlockInfo | null {
@@ -895,6 +937,8 @@ class DragHandle {
   start(e: PointerEvent) {
     if (!this.currentBlock) return;
     e.preventDefault();
+    this.cancelTrack();
+    this.lastHoverBlockEl = null;
     this.active = true;
     this.pointerId = e.pointerId;
     try { this.handle!.setPointerCapture(e.pointerId); } catch (err) { /* best effort */ }
@@ -931,6 +975,7 @@ class DragHandle {
     document.body.style.userSelect = "";
     this.indicator!.style.display = "none";
     this.active = false;
+    this.lastHoverBlockEl = null;
     if (this.fromIndex < 0 || this.targetIndex == null) {
       this.cleanupDrag();
       return;
@@ -960,6 +1005,8 @@ class DragHandle {
     // the module-level scrollFollowers set, retaining the whole view graph.
     scrollFollowers.delete(this.onScroll);
     this.cancelHide();
+    this.cancelTrack();
+    this.lastHoverBlockEl = null;
     if (this.handle && this.handle.parentNode) this.handle.parentNode.removeChild(this.handle);
     if (this.indicator && this.indicator.parentNode)
       this.indicator.parentNode.removeChild(this.indicator);

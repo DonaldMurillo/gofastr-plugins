@@ -81,17 +81,48 @@ export function isCancelled(e: unknown): boolean {
   return e instanceof Error && e.name === "RenderingCancelledException";
 }
 
-// Sample the whole canvas; "non-blank" = at least one non-transparent, non-white
-// pixel. Tainted canvas (SecurityError) reports nonBlank=false — pdf.js draws
-// from the in-memory PDF data (no cross-origin images), so the canvas is NOT
-// tainted here. Used once on page 1 for the regression contract.
+const SAMPLE_MAX_DIM = 128;
+let sampleCanvasEl: HTMLCanvasElement | null = null;
+let sampleCtx: CanvasRenderingContext2D | null = null;
+
+// Sample the canvas via a small downsampled offscreen canvas (~64 KB readback
+// instead of up to 48 MB for a 12 MP backing store). Scales the non-white
+// count back to full-canvas pixels so callers checking inked-pixel floors see
+// the same magnitude while blank white pages remain strictly 0.
 export function sampleCanvas(ctx: CanvasRenderingContext2D, w: number, h: number): CanvasSample {
+  if (w <= 0 || h <= 0) return { nonBlank: false, nonWhitePixels: 0 };
   let nonWhite = 0;
   try {
-    const d = ctx.getImageData(0, 0, w, h).data;
+    let readCtx: CanvasRenderingContext2D = ctx;
+    let sw = w;
+    let sh = h;
+    if (w > SAMPLE_MAX_DIM || h > SAMPLE_MAX_DIM) {
+      sw = Math.min(SAMPLE_MAX_DIM, w);
+      sh = Math.min(SAMPLE_MAX_DIM, h);
+      if (!sampleCanvasEl) {
+        sampleCanvasEl = document.createElement("canvas");
+        sampleCtx = sampleCanvasEl.getContext("2d", { willReadFrequently: true });
+      }
+      if (sampleCanvasEl && sampleCtx) {
+        if (sampleCanvasEl.width !== sw || sampleCanvasEl.height !== sh) {
+          sampleCanvasEl.width = sw;
+          sampleCanvasEl.height = sh;
+        }
+        sampleCtx.clearRect(0, 0, sw, sh);
+        sampleCtx.drawImage(ctx.canvas, 0, 0, w, h, 0, 0, sw, sh);
+        readCtx = sampleCtx;
+      } else {
+        sw = w;
+        sh = h;
+      }
+    }
+    const d = readCtx.getImageData(0, 0, sw, sh).data;
     for (let i = 0; i < d.length; i += 4) {
       if (d[i + 3] === 0) continue; // transparent
       if (d[i] < 250 || d[i + 1] < 250 || d[i + 2] < 250) nonWhite++;
+    }
+    if (nonWhite > 0 && (sw !== w || sh !== h)) {
+      nonWhite = Math.max(nonWhite, Math.round(nonWhite * ((w * h) / (sw * sh))));
     }
   } catch {
     return { nonBlank: false, nonWhitePixels: 0 };

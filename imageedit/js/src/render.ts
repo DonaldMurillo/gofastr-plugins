@@ -288,29 +288,132 @@ export interface ComposeResult {
   height: number;
 }
 
-export function compose(src: Raster, doc: Doc): ComposeResult {
-  const crop = effectiveCrop(src, doc.crop);
-  if (crop.w <= 0 || crop.h <= 0) throw new Error("crop rect outside the image");
+export interface ComposeOptions {
+  /** Skip allocating a separate `pre` raster (preview-only callers). Defaults to true. */
+  includePre?: boolean;
+  /** Optional output raster buffer to reuse when dimensions match (avoids reallocation). */
+  reuseOut?: Raster | null;
+}
 
-  // Steps 1–2: crop, then rotate — one forward pass, each output pixel
-  // written exactly once from its source pixel.
-  const [ow, oh] = outDims(crop, doc.rotate);
+interface BaseCacheEntry {
+  src: Raster;
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  rotate: number;
+  base: Raster;
+}
+
+let cachedBase: BaseCacheEntry | null = null;
+
+function cropAndRotate(src: Raster, crop: Rect, rot: number): Raster {
+  if (
+    cachedBase &&
+    cachedBase.src === src &&
+    cachedBase.x === crop.x &&
+    cachedBase.y === crop.y &&
+    cachedBase.w === crop.w &&
+    cachedBase.h === crop.h &&
+    cachedBase.rotate === rot
+  ) {
+    return cachedBase.base;
+  }
+
+  const [ow, oh] = outDims(crop, rot);
   const base = new Raster(ow, oh);
-  for (let py = crop.y; py < crop.y + crop.h; py++) {
-    for (let px = crop.x; px < crop.x + crop.w; px++) {
-      const [ox, oy] = mapPoint(px, py, crop, doc.rotate);
-      const si = (py * src.width + px) * 4;
-      const oi = (oy * ow + ox) * 4;
-      base.data[oi] = src.data[si];
-      base.data[oi + 1] = src.data[si + 1];
-      base.data[oi + 2] = src.data[si + 2];
-      base.data[oi + 3] = src.data[si + 3];
+  const srcW = src.width;
+  const cx = crop.x;
+  const cy = crop.y;
+  const cw = crop.w;
+  const ch = crop.h;
+
+  if (rot === 0) {
+    // Fast path: scanline memcpy (zero per-pixel overhead or allocations).
+    if (cx === 0 && cw === srcW) {
+      const start = cy * srcW * 4;
+      base.data.set(src.data.subarray(start, start + ch * srcW * 4), 0);
+    } else {
+      const rowBytes = cw * 4;
+      const srcStride = srcW * 4;
+      let si = (cy * srcW + cx) * 4;
+      let oi = 0;
+      for (let ly = 0; ly < ch; ly++) {
+        base.data.set(src.data.subarray(si, si + rowBytes), oi);
+        si += srcStride;
+        oi += rowBytes;
+      }
+    }
+  } else {
+    // 90° / 180° / 270°: 32-bit pixel copies with inlined index math (zero tuple allocations).
+    const src32 = new Uint32Array(src.data.buffer, src.data.byteOffset, src.data.byteLength >>> 2);
+    const dst32 = new Uint32Array(base.data.buffer, base.data.byteOffset, base.data.byteLength >>> 2);
+    if (rot === 90) {
+      for (let ly = 0; ly < ch; ly++) {
+        const srcRow = (cy + ly) * srcW + cx;
+        const ox = ch - 1 - ly;
+        let oi = ox;
+        for (let lx = 0; lx < cw; lx++) {
+          dst32[oi] = src32[srcRow + lx];
+          oi += ow;
+        }
+      }
+    } else if (rot === 180) {
+      for (let ly = 0; ly < ch; ly++) {
+        const srcRow = (cy + ly) * srcW + cx;
+        let oi = (ch - 1 - ly) * ow + (cw - 1);
+        for (let lx = 0; lx < cw; lx++) {
+          dst32[oi] = src32[srcRow + lx];
+          oi -= 1;
+        }
+      }
+    } else if (rot === 270) {
+      for (let ly = 0; ly < ch; ly++) {
+        const srcRow = (cy + ly) * srcW + cx;
+        let oi = (cw - 1) * ow + ly;
+        for (let lx = 0; lx < cw; lx++) {
+          dst32[oi] = src32[srcRow + lx];
+          oi -= ow;
+        }
+      }
+    } else {
+      // Defensive fallback for unexpected rotation values (matches mapPoint default).
+      const rowBytes = cw * 4;
+      const srcStride = srcW * 4;
+      let si = (cy * srcW + cx) * 4;
+      let oi = 0;
+      for (let ly = 0; ly < ch; ly++) {
+        base.data.set(src.data.subarray(si, si + rowBytes), oi);
+        si += srcStride;
+        oi += rowBytes;
+      }
     }
   }
 
-  // Step 3: annotations. Pre ends here.
-  const pre = new Raster(ow, oh);
+  cachedBase = { src, x: cx, y: cy, w: cw, h: ch, rotate: rot, base };
+  return base;
+}
+
+export function compose(src: Raster, doc: Doc, opts?: ComposeOptions): ComposeResult {
+  const crop = effectiveCrop(src, doc.crop);
+  if (crop.w <= 0 || crop.h <= 0) throw new Error("crop rect outside the image");
+
+  // Steps 1–2: crop, then rotate (cached across annotation/redaction edits).
+  const base = cropAndRotate(src, crop, doc.rotate);
+  const ow = base.width;
+  const oh = base.height;
+  const includePre = opts?.includePre !== false;
+
+  // Preview mode (includePre: false): skip allocating the unused `pre` buffer
+  // and render annotations + redactions straight onto a reusable `out` buffer.
+  const out =
+    opts?.reuseOut && opts.reuseOut.width === ow && opts.reuseOut.height === oh
+      ? opts.reuseOut
+      : new Raster(ow, oh);
+  const pre = includePre ? new Raster(ow, oh) : out;
   pre.data.set(base.data);
+
+  // Step 3: annotations. Pre ends here.
   for (const a of doc.annotations) {
     const c = parseHexColor(a.color);
     if (a.type === "rect") {
@@ -325,9 +428,10 @@ export function compose(src: Raster, doc: Doc): ComposeResult {
     }
   }
 
-  // Step 4: redactions, last, on a fresh copy.
-  const out = new Raster(ow, oh);
-  out.data.set(pre.data);
+  // Step 4: redactions, last.
+  if (includePre) {
+    out.data.set(pre.data);
+  }
   const rects: Rect[] = [];
   for (const r of doc.redactions) {
     const c = parseHexColor(r.fill);
