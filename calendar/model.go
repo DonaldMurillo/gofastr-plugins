@@ -222,50 +222,53 @@ const (
 // (never a silent fix): the plugin's contract is that bad definitions are
 // rejected loudly, wherever they entered.
 func ValidateEvent(ev Event) error {
+	_, err := validateEventWithZone(ev)
+	return err
+}
+
+func validateEventWithZone(ev Event) (*time.Location, error) {
 	if ev.ID == "" {
-		return fmt.Errorf("event id is empty")
+		return nil, fmt.Errorf("event id is empty")
 	}
 	if len(ev.Title) > maxTitleLen {
-		return fmt.Errorf("event %s: title exceeds %d characters", ev.ID, maxTitleLen)
+		return nil, fmt.Errorf("event %s: title exceeds %d characters", ev.ID, maxTitleLen)
 	}
-	if _, err := loadZone(ev.Zone); err != nil {
-		return fmt.Errorf("event %s: %w", ev.ID, err)
+	loc, err := loadZone(ev.Zone)
+	if err != nil {
+		return nil, fmt.Errorf("event %s: %w", ev.ID, err)
 	}
+	var start wall
 	if ev.AllDay {
-		start, err := parseWallDate(ev.Start)
+		start, err = parseWallDate(ev.Start)
 		if err != nil {
-			return fmt.Errorf("event %s (all-day): start %w", ev.ID, err)
+			return nil, fmt.Errorf("event %s (all-day): start %w", ev.ID, err)
 		}
 		end, err := parseWallDate(ev.End)
 		if err != nil {
-			return fmt.Errorf("event %s (all-day): end %w", ev.ID, err)
+			return nil, fmt.Errorf("event %s (all-day): end %w", ev.ID, err)
 		}
 		if !end.after(start) {
-			return fmt.Errorf("event %s (all-day): end %s does not come after start %s (end is exclusive, so a one-day event ends the next day)", ev.ID, ev.End, ev.Start)
+			return nil, fmt.Errorf("event %s (all-day): end %s does not come after start %s (end is exclusive, so a one-day event ends the next day)", ev.ID, ev.End, ev.Start)
 		}
 	} else {
-		start, err := parseWall(ev.Start)
+		start, err = parseWall(ev.Start)
 		if err != nil {
-			return fmt.Errorf("event %s: start %w", ev.ID, err)
+			return nil, fmt.Errorf("event %s: start %w", ev.ID, err)
 		}
 		end, err := parseWall(ev.End)
 		if err != nil {
-			return fmt.Errorf("event %s: end %w", ev.ID, err)
+			return nil, fmt.Errorf("event %s: end %w", ev.ID, err)
 		}
 		if !end.after(start) {
-			return fmt.Errorf("event %s: end %s is not after start %s", ev.ID, ev.End, ev.Start)
+			return nil, fmt.Errorf("event %s: end %s is not after start %s", ev.ID, ev.End, ev.Start)
 		}
 	}
 	if ev.RRule != nil {
-		start, err := parseWallAuto(ev.Start)
-		if err != nil {
-			return fmt.Errorf("event %s: start %w", ev.ID, err)
-		}
 		if err := validateRRule(*ev.RRule, start); err != nil {
-			return fmt.Errorf("event %s: %w", ev.ID, err)
+			return nil, fmt.Errorf("event %s: %w", ev.ID, err)
 		}
 	}
-	return nil
+	return loc, nil
 }
 
 // normalizeDoc validates and canonicalises a view-state doc from the wire.

@@ -592,3 +592,34 @@ func TestManifestInvariants(t *testing.T) {
 		t.Errorf("manifest schema/entry drifted: %q %q", m.Schema, m.Entry)
 	}
 }
+
+func BenchmarkValidateValuesWithPatterns(b *testing.B) {
+	patterns := []string{
+		`^[A-Za-z][A-Za-z0-9 _-]{2,40}$`,
+		`^[0-9]{5}(-[0-9]{4})?$`,
+		`^\+?[1-9][0-9]{7,14}$`,
+		`^[A-Z]{2,4}-[0-9]{4,8}$`,
+		`^https?://[a-z0-9.-]+\.[a-z]{2,}(/.*)?$`,
+	}
+	doc := Doc{Version: SchemaVersion}
+	vals := url.Values{}
+	samples := []string{"Jane Doe", "94107-1234", "+14155550199", "INV-20260001", "https://example.com/docs"}
+	for i := range 10 {
+		name := "field_" + string(rune('a'+i))
+		doc.Fields = append(doc.Fields, Field{
+			Type:     "text",
+			Name:     name,
+			Label:    name,
+			Required: true,
+			Rules:    Rules{Pattern: patterns[i%len(patterns)]},
+		})
+		vals.Set(name, samples[i%len(samples)])
+	}
+	b.ReportAllocs()
+	b.ResetTimer()
+	for b.Loop() {
+		if errs := ValidateValues(doc, vals); len(errs) != 0 {
+			b.Fatalf("unexpected validation errors: %v", errs)
+		}
+	}
+}

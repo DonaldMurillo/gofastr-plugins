@@ -7,6 +7,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -15,6 +16,22 @@ import (
 	"github.com/DonaldMurillo/gofastr/framework/headless"
 	"github.com/DonaldMurillo/gofastr/framework/ui"
 )
+
+var patternCache sync.Map
+
+// compilePattern returns a cached compiled regexp for valid patterns. Invalid
+// patterns are never cached so malformed input cannot grow the map.
+func compilePattern(pattern string) (*regexp.Regexp, error) {
+	if cached, ok := patternCache.Load(pattern); ok {
+		return cached.(*regexp.Regexp), nil
+	}
+	re, err := regexp.Compile(pattern)
+	if err != nil {
+		return nil, err
+	}
+	patternCache.Store(pattern, re)
+	return re, nil
+}
 
 // render.go — the server half of the loop: render a saved schema as a REAL
 // GoFastr form through the framework's own ui.Form, and re-derive every rule
@@ -200,7 +217,7 @@ func ValidateValues(doc Doc, vals url.Values) ui.FieldErrors {
 			}
 		}
 		if hasPattern(f.Type) && f.Rules.Pattern != "" {
-			re, err := regexp.Compile(f.Rules.Pattern)
+			re, err := compilePattern(f.Rules.Pattern)
 			if err != nil {
 				// Unreachable past /save (the pattern was compiled there
 				// before the doc was persisted); treat as a server fault

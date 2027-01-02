@@ -312,7 +312,7 @@ func validateRules(f *Field) error {
 		// Compile HERE, with the server's own engine: a pattern that Go
 		// cannot run is a rule the server cannot enforce, whatever the
 		// frame's regex dialect thinks of it.
-		if _, err := regexp.Compile(r.Pattern); err != nil {
+		if _, err := compilePattern(r.Pattern); err != nil {
 			return schemaErr(ErrBadRule, "field %s: pattern does not compile: %v", f.Name, err)
 		}
 	}

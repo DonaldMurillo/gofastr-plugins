@@ -208,6 +208,9 @@ func decodeCapped(src []byte, maxDim, maxPixels int) (image.Image, string, error
 // shape a canvas ImageData gives the frame (so parity holds for every input
 // Go's decoders produce — paletted, YCbCr, premultiplied).
 func toNRGBA(src image.Image) *image.NRGBA {
+	if n, ok := src.(*image.NRGBA); ok && n.Rect.Min.X == 0 && n.Rect.Min.Y == 0 && n.Stride == n.Rect.Dx()*4 {
+		return n
+	}
 	b := src.Bounds()
 	dst := image.NewNRGBA(image.Rect(0, 0, b.Dx(), b.Dy()))
 	draw.Draw(dst, dst.Bounds(), src, b.Min, draw.Src)
@@ -550,13 +553,118 @@ func glyph(s string) [7]byte {
 // Compose
 // ---------------------------------------------------------------------------
 
+// redactionPatch stores the pre-redaction RGBA pixels of a single clipped
+// output-space redaction rectangle so verifyRedactions can detect vacuous
+// redactions without cloning the entire image.
+type redactionPatch struct {
+	x0, y0, w, h int
+	pix          []byte
+}
+
+func snapshotRect(img *image.NRGBA, r Rect) redactionPatch {
+	iw, ih := img.Rect.Dx(), img.Rect.Dy()
+	x0 := clampInt(r.X, 0, iw)
+	y0 := clampInt(r.Y, 0, ih)
+	x1 := clampInt(r.X+r.W, 0, iw)
+	y1 := clampInt(r.Y+r.H, 0, ih)
+	w, h := x1-x0, y1-y0
+	if w <= 0 || h <= 0 {
+		return redactionPatch{x0: x0, y0: y0}
+	}
+	rowBytes := w * 4
+	pix := make([]byte, rowBytes*h)
+	for dy := range h {
+		si := ((y0+dy)*iw + x0) * 4
+		di := dy * rowBytes
+		copy(pix[di:di+rowBytes], img.Pix[si:si+rowBytes])
+	}
+	return redactionPatch{x0: x0, y0: y0, w: w, h: h, pix: pix}
+}
+
+// cropRotate copies the crop rectangle from src into a new tightly-packed
+// NRGBA canvas rotated clockwise by rot (0/90/180/270). Rotate 0 uses
+// scanline copy(); 90°/270° use 64×64 cache-blocked tiling.
+func cropRotate(src *image.NRGBA, crop Rect, rot int) *image.NRGBA {
+	ow, oh := outDims(crop, rot)
+	base := image.NewNRGBA(image.Rect(0, 0, ow, oh))
+	sw := src.Rect.Dx()
+	switch rot {
+	case 0:
+		if crop.X == 0 && crop.Y == 0 && crop.W == sw && crop.H == src.Rect.Dy() {
+			copy(base.Pix, src.Pix)
+			return base
+		}
+		rowBytes := crop.W * 4
+		for dy := range crop.H {
+			si := ((crop.Y+dy)*sw + crop.X) * 4
+			oi := dy * rowBytes
+			copy(base.Pix[oi:oi+rowBytes], src.Pix[si:si+rowBytes])
+		}
+	case 180:
+		for dy := range crop.H {
+			srcRow := (crop.Y + dy) * sw
+			dstRow := (crop.H - 1 - dy) * ow
+			for dx := range crop.W {
+				si := (srcRow + crop.X + dx) * 4
+				oi := (dstRow + crop.W - 1 - dx) * 4
+				copy(base.Pix[oi:oi+4], src.Pix[si:si+4])
+			}
+		}
+	case 90:
+		rotateTiled90(base.Pix, src.Pix, sw, ow, crop)
+	case 270:
+		rotateTiled270(base.Pix, src.Pix, sw, ow, crop)
+	}
+	return base
+}
+
+func rotateTiled90(dst, src []byte, sw, ow int, crop Rect) {
+	const tile = 64
+	for by := 0; by < crop.H; by += tile {
+		yEnd := minInt(by+tile, crop.H)
+		for bx := 0; bx < crop.W; bx += tile {
+			xEnd := minInt(bx+tile, crop.W)
+			for dy := by; dy < yEnd; dy++ {
+				srcRow := (crop.Y + dy) * sw
+				ox := crop.H - 1 - dy
+				for dx := bx; dx < xEnd; dx++ {
+					si := (srcRow + crop.X + dx) * 4
+					oi := (dx*ow + ox) * 4
+					copy(dst[oi:oi+4], src[si:si+4])
+				}
+			}
+		}
+	}
+}
+
+func rotateTiled270(dst, src []byte, sw, ow int, crop Rect) {
+	const tile = 64
+	for by := 0; by < crop.H; by += tile {
+		yEnd := minInt(by+tile, crop.H)
+		for bx := 0; bx < crop.W; bx += tile {
+			xEnd := minInt(bx+tile, crop.W)
+			for dy := by; dy < yEnd; dy++ {
+				srcRow := (crop.Y + dy) * sw
+				ox := dy
+				for dx := bx; dx < xEnd; dx++ {
+					si := (srcRow + crop.X + dx) * 4
+					oy := crop.W - 1 - dx
+					oi := (oy*ow + ox) * 4
+					copy(dst[oi:oi+4], src[si:si+4])
+				}
+			}
+		}
+	}
+}
+
 // ComposeResult is everything the export path needs after rendering: the
-// final image, the pre-redaction composite (annotations applied, redactions
-// not — the verifier's "what was there" reference), and the output-space
-// redaction rects.
+// final image, optional pre-redaction reference (shared with Out when no
+// redactions were applied; otherwise per-redaction patches carry the exact
+// pre-redaction pixels for verification), and the output-space redaction rects.
 type ComposeResult struct {
 	Out            *image.NRGBA
 	Pre            *image.NRGBA
+	prePatches     []redactionPatch
 	RedactionRects []Rect // output-space, one per doc redaction (same order)
 	Width, Height  int
 }
@@ -569,27 +677,11 @@ func compose(src *image.NRGBA, doc Doc) (*ComposeResult, error) {
 		return nil, ErrCropOutside
 	}
 
-	// Steps 1–2: crop, then rotate, as one forward pass over the source
-	// pixels (each output pixel written exactly once from its source pixel).
-	ow, oh := outDims(crop, doc.Rotate)
-	base := image.NewNRGBA(image.Rect(0, 0, ow, oh))
-	sw := src.Rect.Dx()
-	for py := crop.Y; py < crop.Y+crop.H; py++ {
-		for px := crop.X; px < crop.X+crop.W; px++ {
-			ox, oy := mapPoint(px, py, crop, doc.Rotate)
-			si := (py*sw + px) * 4
-			oi := (oy*ow + ox) * 4
-			base.Pix[oi] = src.Pix[si]
-			base.Pix[oi+1] = src.Pix[si+1]
-			base.Pix[oi+2] = src.Pix[si+2]
-			base.Pix[oi+3] = src.Pix[si+3]
-		}
-	}
+	// Steps 1–2: crop, then rotate, into a single output buffer.
+	base := cropRotate(src, crop, doc.Rotate)
+	ow, oh := base.Rect.Dx(), base.Rect.Dy()
 
-	// Step 3: annotations onto a copy. Pre ends here — everything except the
-	// redactions.
-	pre := image.NewNRGBA(image.Rect(0, 0, ow, oh))
-	copy(pre.Pix, base.Pix)
+	// Step 3: annotations in-place on base.
 	for _, a := range doc.Annotations {
 		c, err := parseHexColor(a.Color)
 		if err != nil {
@@ -597,34 +689,50 @@ func compose(src *image.NRGBA, doc Doc) (*ComposeResult, error) {
 		}
 		switch a.Type {
 		case "rect":
-			strokeRect(pre, mapRect(Rect{X: a.X, Y: a.Y, W: a.W, H: a.H}, crop, doc.Rotate), a.Width, c)
+			strokeRect(base, mapRect(Rect{X: a.X, Y: a.Y, W: a.W, H: a.H}, crop, doc.Rotate), a.Width, c)
 		case "arrow":
 			x1, y1 := mapPoint(a.X, a.Y, crop, doc.Rotate)
 			x2, y2 := mapPoint(a.X2, a.Y2, crop, doc.Rotate)
-			drawArrow(pre, x1, y1, x2, y2, a.Width, c)
+			drawArrow(base, x1, y1, x2, y2, a.Width, c)
 		case "text":
 			tx, ty := mapPoint(a.X, a.Y, crop, doc.Rotate)
-			drawText(pre, tx, ty, a.Text, a.Size, c)
+			drawText(base, tx, ty, a.Text, a.Size, c)
 		}
 	}
 
-	// Step 4: redactions, last, on a fresh copy.
-	out := image.NewNRGBA(image.Rect(0, 0, ow, oh))
-	copy(out.Pix, pre.Pix)
-	rects := make([]Rect, 0, len(doc.Redactions))
-	for _, r := range doc.Redactions {
+	// Step 4: redactions, last, in-place on base. Snapshot ONLY the redacted
+	// sub-rectangles before painting any redaction so verification checks
+	// exact pre-redaction pixels without cloning the full image.
+	if len(doc.Redactions) == 0 {
+		return &ComposeResult{
+			Out:            base,
+			Pre:            base,
+			RedactionRects: []Rect{},
+			Width:          ow,
+			Height:         oh,
+		}, nil
+	}
+
+	rects := make([]Rect, len(doc.Redactions))
+	colors := make([]rgba, len(doc.Redactions))
+	patches := make([]redactionPatch, len(doc.Redactions))
+	for i, r := range doc.Redactions {
 		c, err := parseHexColor(r.Fill)
 		if err != nil {
 			return nil, fmt.Errorf("%w: redaction %q: %v", ErrBadDoc, r.ID, err)
 		}
 		m := mapRect(r.Rect, crop, doc.Rotate)
-		fillRect(out, m.X, m.Y, m.W, m.H, c)
-		rects = append(rects, m)
+		rects[i] = m
+		colors[i] = c
+		patches[i] = snapshotRect(base, m)
+	}
+	for i, m := range rects {
+		fillRect(base, m.X, m.Y, m.W, m.H, colors[i])
 	}
 
 	return &ComposeResult{
-		Out:            out,
-		Pre:            pre,
+		Out:            base,
+		prePatches:     patches,
 		RedactionRects: rects,
 		Width:          ow,
 		Height:         oh,
@@ -657,6 +765,10 @@ type VerifyReport struct {
 // pre-redaction composite — vacuous, the raster twin of pdf's invisible-text
 // note.
 func verifyRedactions(out, pre *image.NRGBA, rects []Rect, doc Doc) VerifyReport {
+	return verifyRedactionsWithPatches(out, pre, nil, rects, doc)
+}
+
+func verifyRedactionsWithPatches(out, pre *image.NRGBA, patches []redactionPatch, rects []Rect, doc Doc) VerifyReport {
 	rep := VerifyReport{RedactionsChecked: len(rects), Pass: true}
 	ow, oh := out.Rect.Dx(), out.Rect.Dy()
 	for i, r := range rects {
@@ -671,21 +783,12 @@ func verifyRedactions(out, pre *image.NRGBA, rects []Rect, doc Doc) VerifyReport
 		y0 := clampInt(r.Y, 0, oh)
 		x1 := clampInt(r.X+r.W, 0, ow)
 		y1 := clampInt(r.Y+r.H, 0, oh)
-		leak := false
-		vacuous := true
-		for y := y0; y < y1 && !leak; y++ {
-			for x := x0; x < x1; x++ {
-				oi := (y*ow + x) * 4
-				rep.PixelsSampled++
-				if out.Pix[oi] != fill.R || out.Pix[oi+1] != fill.G || out.Pix[oi+2] != fill.B {
-					leak = true
-					break
-				}
-				if pre.Pix[oi] != fill.R || pre.Pix[oi+1] != fill.G || pre.Pix[oi+2] != fill.B {
-					vacuous = false
-				}
-			}
+		var patch *redactionPatch
+		if i < len(patches) {
+			patch = &patches[i]
 		}
+		leak, vacuous, sampled := verifyOneRedactionRect(out, pre, patch, x0, y0, x1, y1, ow, fill)
+		rep.PixelsSampled += sampled
 		if leak {
 			rep.Failed = append(rep.Failed, doc.Redactions[i].ID)
 			rep.Pass = false
@@ -695,6 +798,31 @@ func verifyRedactions(out, pre *image.NRGBA, rects []Rect, doc Doc) VerifyReport
 		}
 	}
 	return rep
+}
+
+func verifyOneRedactionRect(out, pre *image.NRGBA, patch *redactionPatch, x0, y0, x1, y1, ow int, fill rgba) (leak, vacuous bool, sampled int) {
+	vacuous = true
+	for y := y0; y < y1 && !leak; y++ {
+		for x := x0; x < x1; x++ {
+			oi := (y*ow + x) * 4
+			sampled++
+			if out.Pix[oi] != fill.R || out.Pix[oi+1] != fill.G || out.Pix[oi+2] != fill.B {
+				leak = true
+				break
+			}
+			if patch != nil && patch.pix != nil {
+				pi := ((y-patch.y0)*patch.w + (x - patch.x0)) * 4
+				if patch.pix[pi] != fill.R || patch.pix[pi+1] != fill.G || patch.pix[pi+2] != fill.B {
+					vacuous = false
+				}
+			} else if pre != nil {
+				if pre.Pix[oi] != fill.R || pre.Pix[oi+1] != fill.G || pre.Pix[oi+2] != fill.B {
+					vacuous = false
+				}
+			}
+		}
+	}
+	return leak, vacuous, sampled
 }
 
 // scanEXIF looks for EXIF carriers in encoded bytes: the JPEG APP1
@@ -767,7 +895,7 @@ func renderDoc(src []byte, doc Doc, srcDigest string, jpegQuality int) (*RenderO
 	}
 	outBytes := buf.Bytes()
 
-	rep := verifyRedactions(res.Out, res.Pre, res.RedactionRects, doc)
+	rep := verifyRedactionsWithPatches(res.Out, res.Pre, res.prePatches, res.RedactionRects, doc)
 	rep.EXIFStripped = scanEXIF(format, outBytes)
 	rep.DimensionsMatch = encodedDimsMatch(outBytes, res.Width, res.Height)
 	if !rep.EXIFStripped || !rep.DimensionsMatch {

@@ -213,6 +213,14 @@ func clampTickCount(n *int) *int {
 //     bars sit fully inside the plot instead of straddling the axis
 //   - a degenerate extent widens to m-1..m+1
 func Extents(s Spec) (x, y [2]float64) {
+	x, y, _ = extentsWithGap(s)
+	return x, y
+}
+
+// extentsWithGap computes Extents plus minXGap for bar charts in a single pass
+// so Render does not re-sort all x values inside every series's writeBars call.
+func extentsWithGap(s Spec) (x, y [2]float64, barGap float64) {
+	barGap = math.Inf(1)
 	has := false
 	var x0, x1, y0, y1 float64
 	for _, ser := range s.Series {
@@ -229,7 +237,7 @@ func Extents(s Spec) (x, y [2]float64) {
 		}
 	}
 	if !has {
-		return [2]float64{0, 1}, [2]float64{0, 1}
+		return [2]float64{0, 1}, [2]float64{0, 1}, barGap
 	}
 	if s.Type == TypeBar || s.Type == TypeArea {
 		y0 = math.Min(y0, 0)
@@ -242,14 +250,13 @@ func Extents(s Spec) (x, y [2]float64) {
 		y0, y1 = y0-1, y0+1
 	}
 	if s.Type == TypeBar {
-		if g := minXGap(s); !math.IsInf(g, 1) {
-			x0 -= 0.4 * g
-			x1 += 0.4 * g
+		barGap = minXGap(s)
+		if !math.IsInf(barGap, 1) {
+			x0 -= 0.4 * barGap
+			x1 += 0.4 * barGap
 		}
 	}
-	x = [2]float64{x0, x1}
-	y = [2]float64{y0, y1}
-	return x, y
+	return [2]float64{x0, x1}, [2]float64{y0, y1}, barGap
 }
 
 // minXGap returns the smallest positive gap between adjacent x values
@@ -260,7 +267,11 @@ func Extents(s Spec) (x, y [2]float64) {
 // agreement test compares the padded data-domain-x attributes, so the two
 // implementations must stay in lockstep.
 func minXGap(s Spec) float64 {
-	var xs []float64
+	total := 0
+	for _, ser := range s.Series {
+		total += len(ser.Points)
+	}
+	xs := make([]float64, 0, total)
 	for _, ser := range s.Series {
 		for _, p := range ser.Points {
 			xs = append(xs, *p.X)

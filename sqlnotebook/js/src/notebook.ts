@@ -46,9 +46,18 @@ const SAMPLE_TOKENS = ["--color-surface", "--color-text", "--color-border"];
 // global initSqlJs. sql.js ships no .d.ts, so the surface used here is
 // declared locally (the pdf worker-shim.d.ts pattern, inlined).
 
+/** Minimal surface of sql.js's Statement used by this frame. */
+interface SqlStatement {
+  step(): boolean;
+  get(): unknown[];
+  getColumnNames(): string[];
+  free(): boolean;
+}
+
 /** Minimal surface of sql.js's Database used by this frame. */
 interface SqlDatabase {
   exec(sql: string): { columns: string[]; values: unknown[][] }[];
+  iterateStatements(sql: string): Iterable<SqlStatement>;
   run(sql: string): void;
   close(): void;
 }
@@ -205,6 +214,7 @@ function sampleAppliedTokens(names: string[]): Record<string, string> {
 
 let db: SqlDatabase | null = null;
 let engineReady = false;
+let lastSchemaVersion: number | null = null;
 let messageListener: ((event: MessageEvent) => void) | null = null;
 /** UI query ids are negative so they can never collide with host ids. */
 let uiQuerySeq = 0;
@@ -270,6 +280,7 @@ async function handleSqlnbInit(params: unknown): Promise<void> {
   }
 
   engineReady = true;
+  lastSchemaVersion = null;
   refreshSchema();
   let sqliteVersion = "";
   if (db) {
@@ -298,20 +309,36 @@ function runQuery(id: number, sql: string): void {
   }
   const t0 = now();
   let columns: string[] = [];
-  let rows: unknown[][] = [];
+  let shown: unknown[][] = [];
+  let truncated = false;
   try {
-    const sets = db.exec(sql);
-    // Show the LAST statement's result set: notebook convention (the final
-    // output of a multi-statement paste is the interesting one), and a
-    // no-row statement (CREATE/INSERT) naturally leaves columns empty.
-    // sql.js caveat: exec() emits NO entry for a SELECT that returns zero
-    // rows, so "0-row SELECT" and "no result set" are indistinguishable
-    // here — both post columns: [] (an e2e wanting headers must query
-    // something with rows).
-    for (const set of sets) {
-      if (set && Array.isArray(set.columns)) {
-        columns = set.columns.map(String);
-        rows = set.values;
+    // Step each statement at most MAX_ROWS + 1 times so a query returning
+    // hundreds of thousands of rows cannot OOM the wasm/JS heap before slicing.
+    // Preserves db.exec() semantics: keep the LAST statement that yielded rows
+    // (0-row SELECT / DDL leaves columns empty).
+    for (const stmt of db.iterateStatements(sql)) {
+      let stmtCols: string[] | null = null;
+      const stmtRows: unknown[][] = [];
+      let stmtTruncated = false;
+      try {
+        while (stmt.step()) {
+          if (stmtCols === null) {
+            stmtCols = stmt.getColumnNames().map(String);
+          }
+          if (stmtRows.length >= MAX_ROWS) {
+            stmtTruncated = true;
+            break;
+          }
+          stmtRows.push(stmt.get());
+        }
+      } catch (err) {
+        stmt.free();
+        throw err;
+      }
+      if (stmtCols !== null) {
+        columns = stmtCols;
+        shown = stmtRows;
+        truncated = stmtTruncated;
       }
     }
   } catch (err) {
@@ -321,17 +348,12 @@ function runQuery(id: number, sql: string): void {
     showError(message);
     return;
   }
-  const truncated = rows.length > MAX_ROWS;
-  const shown = rows.slice(0, MAX_ROWS);
   const ms = Math.round(now() - t0);
 
   renderResult(columns, shown, truncated, ms);
   if (errorEl) errorEl.hidden = true;
 
-  // The sidebar is this notebook's only map of the database, and DDL is
-  // ordinary in one: CREATE TABLE used to leave it showing the seed forever,
-  // because refreshSchema ran once at boot and never again. Two small queries
-  // against an in-memory database, and only after a statement that succeeded.
+  // Refresh the schema sidebar only when DDL changed PRAGMA schema_version.
   refreshSchema();
 
   sendEvent("sqlnb/result", {
@@ -416,9 +438,23 @@ function renderResult(columns: string[], rows: unknown[][], truncated: boolean, 
   resultEl.appendChild(table);
 }
 
-/** Rebuild the schema sidebar from sqlite_master + PRAGMA table_info. */
+/** Rebuild the schema sidebar from sqlite_master + PRAGMA table_info when
+ *  PRAGMA schema_version has changed since the last refresh. */
 function refreshSchema(): void {
   if (!db || !tablesEl) return;
+  let schemaVersion: number | null = null;
+  try {
+    const sv = db.exec("PRAGMA schema_version");
+    const raw = sv[0]?.values?.[0]?.[0];
+    if (typeof raw === "number" && Number.isFinite(raw)) {
+      schemaVersion = raw;
+      if (lastSchemaVersion !== null && schemaVersion === lastSchemaVersion) {
+        return;
+      }
+    }
+  } catch {
+    // Fall through and refresh if PRAGMA read fails.
+  }
   interface TableSchema {
     name: string;
     cols: { name: string; type: string; pk: boolean }[];
@@ -443,6 +479,9 @@ function refreshSchema(): void {
     }
   } catch {
     return; // schema read failed; keep whatever is rendered
+  }
+  if (schemaVersion !== null) {
+    lastSchemaVersion = schemaVersion;
   }
   tablesEl.textContent = "";
   if (tables.length === 0) {
@@ -518,6 +557,7 @@ function handleTeardown(): Record<string, never> {
     }
     db = null;
   }
+  lastSchemaVersion = null;
   if (messageListener) {
     window.removeEventListener("message", messageListener);
     messageListener = null;

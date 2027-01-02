@@ -87,6 +87,41 @@ function makeChip(occ: Occurrence, opts: { continues?: boolean; timePrefix?: boo
   return btn;
 }
 
+interface DayBucketEntry {
+  occ: Occurrence;
+  firstDay: string;
+  rank: number;
+}
+
+/** Bucket all occurrences by wall date in O(N) once per render, preserving
+ *  the same display sort order as occurrencesOnDay. */
+function bucketOccurrencesByDay(occs: Occurrence[]): Map<string, DayBucketEntry[]> {
+  const buckets = new Map<string, DayBucketEntry[]>();
+  for (const occ of occs) {
+    const dates = occ.allDay ? allDayDates(occ) : wallDatesOf(occ.startWall, occ.endWall);
+    if (dates.length === 0) continue;
+    const firstDay = dates[0];
+    const start = occ.allDay ? null : parseWall(occ.startWall);
+    const entry: DayBucketEntry = {
+      occ,
+      firstDay,
+      rank: occ.allDay ? 0 : start ? start.minute : 0,
+    };
+    for (const day of dates) {
+      let list = buckets.get(day);
+      if (!list) {
+        list = [];
+        buckets.set(day, list);
+      }
+      list.push(entry);
+    }
+  }
+  for (const list of buckets.values()) {
+    list.sort((a, b) => a.rank - b.rank || a.occ.startWall.localeCompare(b.occ.startWall));
+  }
+  return buckets;
+}
+
 /** Occurrences intersecting one wall date, display order. */
 export function occurrencesOnDay(occs: Occurrence[], day: string): Occurrence[] {
   const out: { occ: Occurrence; rank: number }[] = [];
@@ -129,6 +164,10 @@ export function renderMonth(
   cb: ViewCallbacks
 ): void {
   container.replaceChildren();
+
+  const occsByDay = bucketOccurrencesByDay(occurrences);
+  const occById = new Map<string, Occurrence>();
+  for (const occ of occurrences) occById.set(occ.id, occ);
 
   // Monday-start weeks, 6 rows — the classic month grid.
   const first = anchorMonth.slice(0, 8) + "01";
@@ -185,18 +224,18 @@ export function renderMonth(
       dateBtn.addEventListener("click", () => cb.onDayActivate(day));
       cell.appendChild(dateBtn);
 
-      const dayOccs = occurrencesOnDay(occurrences, day);
-      const shown = dayOccs.slice(0, MONTH_CHIP_MAX);
-      for (const occ of shown) {
-        const firstDay = (occ.allDay ? allDayDates(occ) : wallDatesOf(occ.startWall, occ.endWall))[0] === day;
+      const dayEntries = occsByDay.get(day) ?? [];
+      const shown = dayEntries.slice(0, MONTH_CHIP_MAX);
+      for (const entry of shown) {
+        const occ = entry.occ;
         cell.appendChild(
-          makeChip(occ, { timePrefix: true, continues: !firstDay, multiDay: occ.allDay })
+          makeChip(occ, { timePrefix: true, continues: entry.firstDay !== day, multiDay: occ.allDay })
         );
       }
-      if (dayOccs.length > shown.length) {
+      if (dayEntries.length > shown.length) {
         const more = document.createElement("span");
         more.className = "cal-mmore";
-        more.textContent = `+${dayOccs.length - shown.length} more`;
+        more.textContent = `+${dayEntries.length - shown.length} more`;
         cell.appendChild(more);
       }
       rowEl.appendChild(cell);
@@ -208,8 +247,8 @@ export function renderMonth(
   grid.addEventListener("click", (ev) => {
     const target = ev.target as HTMLElement;
     const chip = target.closest<HTMLElement>(".cal-evt");
-    const occ = chip && occurrences.find((o) => o.id === chip.dataset.occId);
-    if (occ) {
+    const occ = chip?.dataset.occId ? occById.get(chip.dataset.occId) : undefined;
+    if (occ && chip) {
       ev.stopPropagation();
       cb.onOpen(occ, chip);
     }
@@ -261,6 +300,14 @@ export function renderTimeGrid(
 ): void {
   container.replaceChildren();
 
+  const occsByDay = bucketOccurrencesByDay(occurrences);
+  const occById = new Map<string, Occurrence>();
+  for (const occ of occurrences) occById.set(occ.id, occ);
+  const trByDay = new Map<string, Transition>();
+  for (const tr of transitions) {
+    if (!trByDay.has(tr.date)) trByDay.set(tr.date, tr);
+  }
+
   const wrap = document.createElement("div");
   wrap.className = "cal-wk";
   const gutterWrap = document.createElement("div");
@@ -288,10 +335,10 @@ export function renderTimeGrid(
     // No role="columnheader": these heads sit outside any row/grid
     // structure (axe: aria-required-parent), and every chip already carries
     // a full sentence of its own in aria-label.
+    const trHere = trByDay.get(day);
     const label = document.createElement("span");
-    label.textContent = `${weekdayShort(day)} ${Number(day.slice(8, 10))}${transitions.find((t) => t.date === day) ? " ⏱" : ""}`;
+    label.textContent = `${weekdayShort(day)} ${Number(day.slice(8, 10))}${trHere ? " ⏱" : ""}`;
     head.appendChild(label);
-    const trHere = transitions.find((t) => t.date === day);
     if (trHere) {
       head.title = `DST: ${trHere.wallFrom}→${trHere.wallTo} (${trHere.deltaMinutes > 0 ? "+" : ""}${trHere.deltaMinutes} min)`;
     }
@@ -299,10 +346,10 @@ export function renderTimeGrid(
 
     const cell = document.createElement("div");
     cell.className = "cal-allday-day";
-    for (const occ of occurrencesOnDay(occurrences, day)) {
+    for (const entry of occsByDay.get(day) ?? []) {
+      const occ = entry.occ;
       if (!occ.allDay) continue;
-      const firstDay = allDayDates(occ)[0] === day;
-      if (!firstDay) continue; // one chip on the first day; the row reads left-to-right
+      if (entry.firstDay !== day) continue; // one chip on the first day; the row reads left-to-right
       const chip = makeChip(occ, { multiDay: true });
       chip.tabIndex = 0;
       cell.appendChild(chip);
@@ -364,7 +411,8 @@ export function renderTimeGrid(
     const col = byDay.get(day);
     if (!col) continue;
     const boxes: Box[] = [];
-    for (const occ of occurrencesOnDay(occurrences, day)) {
+    for (const entry of occsByDay.get(day) ?? []) {
+      const occ = entry.occ;
       if (occ.allDay) continue;
       const start = parseWall(occ.startWall);
       const end = parseWall(occ.endWall);
@@ -401,17 +449,17 @@ export function renderTimeGrid(
   main.appendChild(scroll);
   wrap.appendChild(gutterWrap);
   wrap.appendChild(main);
-  container.appendChild(wrap);
-
-  // Delegated chip activation (click on non-drag, all-day chips).
-  container.addEventListener("click", (ev) => {
+  // Delegated chip activation attached to wrap (discarded on re-render so
+  // container never accumulates duplicate click listeners across navigations).
+  wrap.addEventListener("click", (ev) => {
     const chip = (ev.target as HTMLElement).closest<HTMLElement>(".cal-evt");
-    const occ = chip && occurrences.find((o) => o.id === chip.dataset.occId);
-    if (occ) {
+    const occ = chip?.dataset.occId ? occById.get(chip.dataset.occId) : undefined;
+    if (occ && chip) {
       ev.stopPropagation();
       cb.onOpen(occ, chip);
     }
   });
+  container.appendChild(wrap);
 }
 
 const WEEKDAY_SHORT = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];

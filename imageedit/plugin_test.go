@@ -947,4 +947,107 @@ func TestRenderDocRejectsUnknownFormat(t *testing.T) {
 	}
 }
 
+func TestCropRotateMatchesMapPointAndRedactionPatches(t *testing.T) {
+	// Non-multiple-of-64 dimensions exercise tile boundary clipping for 90/270.
+	src := benchNRGBA(141, 97)
+	crop := Rect{X: 7, Y: 5, W: 129, H: 83}
+	sw := src.Rect.Dx()
+	for _, rot := range []int{0, 90, 180, 270} {
+		got := cropRotate(src, crop, rot)
+		ow := got.Rect.Dx()
+		for py := crop.Y; py < crop.Y+crop.H; py++ {
+			for px := crop.X; px < crop.X+crop.W; px++ {
+				ox, oy := mapPoint(px, py, crop, rot)
+				si := (py*sw + px) * 4
+				oi := (oy*ow + ox) * 4
+				if !bytes.Equal(got.Pix[oi:oi+4], src.Pix[si:si+4]) {
+					t.Fatalf("rot=%d pixel (%d,%d)->(%d,%d) mismatch", rot, px, py, ox, oy)
+				}
+			}
+		}
+	}
+
+	// Overlapping redactions: both patches must capture true pre-redaction pixels
+	// (so neither non-vacuous redaction is falsely flagged vacuous).
+	fillRect(src, 10, 10, 40, 40, rgba{R: 200, G: 50, B: 50, A: 255})
+	fillRect(src, 60, 10, 20, 20, rgba{R: 0, G: 0, B: 0, A: 255})
+	doc := Doc{
+		SchemaVersion: SchemaVersion,
+		Rotate:        90,
+		Redactions: []Redaction{
+			{ID: "r1", Rect: Rect{X: 10, Y: 10, W: 30, H: 30}, Fill: "#000000"},
+			{ID: "r2", Rect: Rect{X: 20, Y: 20, W: 20, H: 20}, Fill: "#000000"},
+			{ID: "vac", Rect: Rect{X: 60, Y: 10, W: 20, H: 20}, Fill: "#000000"},
+		},
+	}
+	res, err := compose(src, doc)
+	if err != nil {
+		t.Fatalf("compose: %v", err)
+	}
+	if res.Pre != nil {
+		t.Error("expected nil full-image Pre clone when redactions are present")
+	}
+	rep := verifyRedactionsWithPatches(res.Out, res.Pre, res.prePatches, res.RedactionRects, doc)
+	if !rep.Pass || len(rep.Failed) != 0 {
+		t.Fatalf("verifyRedactionsWithPatches failed: %+v", rep)
+	}
+	if len(rep.Vacuous) != 1 || rep.Vacuous[0] != "vac" {
+		t.Fatalf("vacuous = %v, want [vac]", rep.Vacuous)
+	}
+}
+
 var _ = fmt.Sprintf // keep fmt for future assertions without churn
+
+func benchNRGBA(w, h int) *image.NRGBA {
+	img := image.NewNRGBA(image.Rect(0, 0, w, h))
+	for i := 0; i < len(img.Pix); i += 4 {
+		img.Pix[i] = byte(i)
+		img.Pix[i+1] = byte(i >> 2)
+		img.Pix[i+2] = byte(i >> 4)
+		img.Pix[i+3] = 255
+	}
+	return img
+}
+
+func BenchmarkComposeNoRedactionsRotate0(b *testing.B) {
+	src := benchNRGBA(2000, 1500)
+	doc := Doc{
+		SchemaVersion: SchemaVersion,
+		Rotate:        0,
+		Annotations: []Annotation{
+			{ID: "a1", Type: "rect", X: 100, Y: 100, W: 400, H: 200, Width: 4, Color: "#ff0000"},
+			{ID: "a2", Type: "arrow", X: 20, Y: 20, X2: 500, Y2: 400, Width: 3, Color: "#00ff00"},
+		},
+	}
+	b.ReportAllocs()
+	b.ResetTimer()
+	for b.Loop() {
+		res, err := compose(src, doc)
+		if err != nil || res.Out == nil {
+			b.Fatalf("compose: %v", err)
+		}
+	}
+}
+
+func BenchmarkComposeWithRedactionsRotate90(b *testing.B) {
+	src := benchNRGBA(2000, 1500)
+	doc := Doc{
+		SchemaVersion: SchemaVersion,
+		Rotate:        90,
+		Annotations: []Annotation{
+			{ID: "a1", Type: "rect", X: 100, Y: 100, W: 400, H: 200, Width: 4, Color: "#ff0000"},
+		},
+		Redactions: []Redaction{
+			{ID: "r1", Rect: Rect{X: 120, Y: 120, W: 240, H: 60}, Fill: "#000000"},
+			{ID: "r2", Rect: Rect{X: 600, Y: 400, W: 300, H: 80}, Fill: "#000000"},
+		},
+	}
+	b.ReportAllocs()
+	b.ResetTimer()
+	for b.Loop() {
+		res, err := compose(src, doc)
+		if err != nil || res.Out == nil {
+			b.Fatalf("compose: %v", err)
+		}
+	}
+}
