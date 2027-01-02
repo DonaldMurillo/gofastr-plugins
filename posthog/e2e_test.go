@@ -809,9 +809,9 @@ func TestBotAutomationCapturesDropped(t *testing.T) {
 	navigate(t, ctx, app.base+"/")
 	waitFor(t, "the SDK fetch through the relay", func() bool { return vendor.sawPath("/static/array.js") })
 
-	// 8s of slack: the SDK batches beacons; if bot detection were NOT
-	// dropping them, the pageview lands well inside it.
-	if err := chromedp.Do(ctx, chromedp.Sleep(8*time.Second)); err != nil {
+	// 3s of slack: the SDK flushes initial pageviews within ~1s; if bot
+	// detection were NOT dropping them, the pageview lands well inside it.
+	if err := chromedp.Do(ctx, chromedp.Sleep(3*time.Second)); err != nil {
 		t.Fatal(err)
 	}
 

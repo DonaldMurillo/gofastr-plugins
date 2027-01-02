@@ -354,6 +354,7 @@ func TestConfigScriptReflectsMode(t *testing.T) {
 // render scale — asserting > 10000 so a codec regression fails loud without
 // being brittle to exact pixel counts).
 func TestScannedDocumentRendering(t *testing.T) {
+	t.Parallel()
 	fixtures := []struct {
 		name string
 		id   string
@@ -365,6 +366,7 @@ func TestScannedDocumentRendering(t *testing.T) {
 	for _, fx := range fixtures {
 		fx := fx
 		t.Run(fx.name, func(t *testing.T) {
+			t.Parallel()
 			fixtureBytes, err := os.ReadFile(fx.path)
 			if err != nil {
 				t.Fatalf("read fixture %s: %v", fx.path, err)

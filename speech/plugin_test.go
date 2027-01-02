@@ -169,6 +169,7 @@ var (
 
 func TestMain(m *testing.M) {
 	code := m.Run()
+	closeSharedSpeechChrome()
 	if confineBase != "" {
 		_ = os.RemoveAll(confineBase)
 	}

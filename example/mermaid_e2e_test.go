@@ -18,6 +18,7 @@ import (
 // strict frame CSP (script-src 'self', NO unsafe-eval), and renders — proving the
 // extracted platform generalizes with zero new platform code.
 func TestMermaidCanary(t *testing.T) {
+	t.Parallel()
 	app, err := newApp()
 	if err != nil {
 		t.Fatal(err)
